@@ -44,8 +44,9 @@
             };
     </script>
 
-    <!-- PeerJS (WebRTC P2P sem servidor próprio) -->
-    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <!-- Firebase SDK v10 (compat) — Realtime Database -->
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
     <style>
         :root {
@@ -475,6 +476,27 @@
     <script>
             'use strict';
 
+            const FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.firebaseio.com/';
+
+            let _fbDbInstance = null;
+            function getFirebaseDB() {
+              if (_fbDbInstance) return _fbDbInstance;
+              if (typeof firebase === 'undefined') return null;
+              if (!FIREBASE_DB_URL || FIREBASE_DB_URL.includes('COLE_SUA_URL_AQUI') || !FIREBASE_DB_URL.startsWith('https://')) {
+                return null;
+              }
+              try {
+                const app = firebase.apps.length
+                  ? firebase.app()
+                  : firebase.initializeApp({ databaseURL: FIREBASE_DB_URL });
+                _fbDbInstance = app.database();
+                return _fbDbInstance;
+              } catch (e) {
+                console.warn('Erro ao inicializar Firebase RTDB:', e);
+                return null;
+              }
+            }
+
             // =========================================================================
             // 1. CONSTANTES E REGRAS DO SISTEMA INVENCÍVEL RPG (ZERO SPOILERS DE CAMPANHA)
             // =========================================================================
@@ -693,7 +715,7 @@
             }
 
             // =========================================================================
-            // 3. ESTADO GLOBAL DA SESSÃO & TRANSPORTE P2P (PEERJS + BROADCASTCHANNEL)
+            // 3. ESTADO GLOBAL DA SESSÃO & TRANSPORTE (FIREBASE RTDB + BROADCASTCHANNEL)
             // =========================================================================
             const APP = {
               mode: null, // 'host' | 'player'
@@ -718,17 +740,30 @@
                 rolls: []
               },
 
-              // Conexões
-              peer: null,
+              // Conexões & listeners
               bc: null,
-              hostConn: null, // no jogador: conexão PeerJS com o Host
-              connectedPeers: new Map(), // no host: peerId -> { peerId, name, transport, conn, lastSeen }
+              fbListeners: [], // [{ ref, event, fn }] para remoção limpa com .off()
+              fbConnected: false,
+              connectedPeers: new Map(), // no host: playerId -> { peerId, name, transport, lastSeen }
+              seenMsgIds: new Set(), // evita duplicidade quando Firebase + BroadcastChannel entregam a mesma msg
               connStatus: 'disconnected', // 'online' | 'local' | 'connecting' | 'disconnected'
               lastSyncSeq: 0,
+              lastToastTs: 0,
               heartbeatTimer: null,
               sheetSyncDebounce: null
             };
             sessionStorage.setItem('inv_vtt_pid', APP.myPeerId);
+
+            function markMsgSeen(msgId) {
+              if (!msgId) return false;
+              if (APP.seenMsgIds.has(msgId)) return true;
+              APP.seenMsgIds.add(msgId);
+              if (APP.seenMsgIds.size > 250) {
+                const oldest = APP.seenMsgIds.values().next().value;
+                APP.seenMsgIds.delete(oldest);
+              }
+              return false;
+            }
 
             // =========================================================================
             // 4. ESCUDO DO MESTRE — FILTRAGEM FÍSICA ANTI-SPOILER (HOST ONLY)
@@ -847,7 +882,7 @@
             }
 
             // =========================================================================
-            // 5. PERSISTÊNCIA LOCAL (MESTRE) E BROADCAST EM TEMPO REAL
+            // 5. PERSISTÊNCIA LOCAL (MESTRE) E SINCRONIZAÇÃO (FIREBASE + BROADCASTCHANNEL)
             // =========================================================================
             function storageKey(code) {
               return `invincible_vtt_gm_room_${code.toUpperCase()}`;
@@ -862,82 +897,126 @@
               }
             }
 
+            function hostSendStateToPlayer(playerId) {
+              if (APP.mode !== 'host' || !APP.gmState || !playerId) return;
+              const payload = buildSanitizedPayloadForPlayer(playerId);
+              const msg = {
+                msgId: uid('st'),
+                type: 'state_sync',
+                targetPeerId: playerId,
+                payload
+              };
+
+              const db = getFirebaseDB();
+              if (db) {
+                db.ref(`rooms/${APP.roomCode}/clients/${playerId}/state`).set({
+                  ts: Date.now(),
+                  json: JSON.stringify(msg)
+                }).catch(err => console.warn('Erro Firebase set state:', err));
+              }
+
+              if (APP.bc) {
+                try { APP.bc.postMessage(msg); } catch (e) {}
+              }
+            }
+
             function hostCommitAndBroadcast(options = { renderHost: true }) {
               if (APP.mode !== 'host' || !APP.gmState) return;
               APP.gmState.syncSeq = (APP.gmState.syncSeq || 0) + 1;
               saveGMStateLocal();
 
-              // Envia payload INDIVIDUALMENTE filtrado para cada jogador conectado
-              APP.connectedPeers.forEach((pInfo, peerId) => {
-                const payload = buildSanitizedPayloadForPlayer(peerId);
-                const msg = { type: 'state_sync', targetPeerId: peerId, payload };
-                if (pInfo.transport === 'peer' && pInfo.conn && pInfo.conn.open) {
-                  try { pInfo.conn.send(msg); } catch (e) {}
-                }
-                if (pInfo.transport === 'bc' && APP.bc) {
-                  try { APP.bc.postMessage(msg); } catch (e) {}
-                }
+              // Reúne todos os jogadores conectados + donos de fichas já atribuídas
+              const targetIds = new Set(APP.connectedPeers.keys());
+              (APP.gmState.sheets || []).forEach(sh => {
+                if (sh.ownerPeerId) targetIds.add(sh.ownerPeerId);
               });
+
+              // Envia payload INDIVIDUALMENTE filtrado para cada jogador
+              targetIds.forEach(playerId => hostSendStateToPlayer(playerId));
 
               if (options.renderHost) renderCurrentView();
             }
 
             function hostSendDirectAlert(targetPeerId, title, message, severity = 'warning') {
               if (APP.mode !== 'host' || !targetPeerId) return;
-              const pInfo = APP.connectedPeers.get(targetPeerId);
-              if (!pInfo) return;
-              const msg = { type: 'gm_alert', targetPeerId, title, message, severity };
-              if (pInfo.transport === 'peer' && pInfo.conn && pInfo.conn.open) {
-                try { pInfo.conn.send(msg); } catch (e) {}
+              const msg = {
+                msgId: uid('al'),
+                type: 'gm_alert',
+                targetPeerId,
+                title,
+                message,
+                severity
+              };
+
+              const db = getFirebaseDB();
+              if (db) {
+                db.ref(`rooms/${APP.roomCode}/clients/${targetPeerId}/toast`).set({
+                  ts: Date.now(),
+                  json: JSON.stringify(msg)
+                }).catch(err => console.warn('Erro Firebase set toast:', err));
               }
-              if (pInfo.transport === 'bc' && APP.bc) {
+
+              if (APP.bc) {
                 try { APP.bc.postMessage(msg); } catch (e) {}
               }
             }
 
             function playerSendToHost(msg) {
               if (APP.mode !== 'player') return;
-              const packet = { ...msg, senderPeerId: APP.myPeerId, senderName: APP.myPlayerName };
+              const packet = {
+                ...msg,
+                msgId: uid('in'),
+                senderPeerId: APP.myPeerId,
+                senderName: APP.myPlayerName
+              };
+
               let sent = false;
-              if (APP.hostConn && APP.hostConn.open) {
-                try { APP.hostConn.send(packet); sent = true; } catch (e) {}
+              const db = getFirebaseDB();
+              if (db) {
+                db.ref(`rooms/${APP.roomCode}/inbox`).push({
+                  ts: Date.now(),
+                  json: JSON.stringify(packet)
+                }).catch(err => console.warn('Erro Firebase push inbox:', err));
+                sent = true;
               }
+
               if (APP.bc) {
                 try { APP.bc.postMessage(packet); sent = true; } catch (e) {}
               }
+
               if (!sent) {
-                showToast('Sem conexão com o Mestre', 'Tentando reconectar à sala...', 'error');
+                showToast('Sem conexão com o Mestre', 'Configure FIREBASE_DB_URL ou abra o Mestre no mesmo navegador.', 'error');
               }
             }
 
             // =========================================================================
             // 6. PROCESSAMENTO DE MENSAGENS (HOST & JOGADOR)
             // =========================================================================
-            function handleHostIncoming(data, transport, conn = null) {
+            function handleHostIncoming(data, transport) {
               if (!data || !data.type || APP.mode !== 'host') return;
+              if (markMsgSeen(data.msgId)) return; // evita processar 2x (Firebase + BroadcastChannel)
+
               const pid = data.senderPeerId;
               if (!pid) return;
 
-              // Atualiza registro do peer conectado
               const existing = APP.connectedPeers.get(pid);
               APP.connectedPeers.set(pid, {
                 peerId: pid,
                 name: data.senderName || (existing ? existing.name : 'Jogador'),
-                transport: (transport === 'peer' && conn) ? 'peer' : (existing && existing.transport === 'peer' && existing.conn?.open ? 'peer' : transport),
-                conn: conn || (existing ? existing.conn : null),
+                transport: transport === 'firebase' ? 'firebase' : (existing?.transport || transport),
                 lastSeen: Date.now()
               });
 
               if (data.type === 'hello' || data.type === 'ping') {
-                // Reassocia nome na ficha caso já seja dono
                 const owned = APP.gmState.sheets.find(sh => sh.ownerPeerId === pid);
                 if (owned && data.senderName) owned.playerName = data.senderName;
-                const payload = buildSanitizedPayloadForPlayer(pid);
-                const reply = { type: 'state_sync', targetPeerId: pid, payload };
-                if (transport === 'peer' && conn && conn.open) conn.send(reply);
-                if (transport === 'bc' && APP.bc) APP.bc.postMessage(reply);
+
+                // No hello (ou se o cliente pedir sync), envia imediatamente o estado filtrado
+                if (data.type === 'hello' || data.needsSync) {
+                  hostSendStateToPlayer(pid);
+                }
                 if (data.type === 'hello') {
-                  showToast('Jogador conectado', `${esc(data.senderName || 'Convidado')} entrou na sala (${transport === 'bc' ? 'Local' : 'WebRTC'}).`, 'info');
+                  showToast('Jogador conectado', `${esc(data.senderName || 'Convidado')} entrou na sala (${transport === 'bc' ? 'Local' : 'Firebase'}).`, 'info');
                   if (APP.activeTab === 'gm-dashboard') renderGMDashboard();
                 }
                 return;
@@ -946,7 +1025,6 @@
               if (data.type === 'claim_sheet') {
                 const sheet = APP.gmState.sheets.find(sh => sh.id === data.sheetId);
                 if (!sheet) return;
-                // Validação no Host: só permite assumir se estiver livre (ou já for dele) e sem trava de atribuição
                 if (sheet.assignmentLocked && sheet.ownerPeerId !== pid) {
                   hostSendDirectAlert(pid, 'Acesso Negado', 'Esta ficha está travada pelo Mestre.', 'error');
                   return;
@@ -955,11 +1033,8 @@
                   hostSendDirectAlert(pid, 'Ficha Ocupada', 'Outro jogador já assumiu este herói.', 'error');
                   return;
                 }
-                // Libera ficha anterior do mesmo jogador, se houver
                 APP.gmState.sheets.forEach(sh => {
-                  if (sh.ownerPeerId === pid && sh.id !== sheet.id) {
-                    sh.ownerPeerId = null;
-                  }
+                  if (sh.ownerPeerId === pid && sh.id !== sheet.id) sh.ownerPeerId = null;
                 });
                 sheet.ownerPeerId = pid;
                 sheet.playerName = data.senderName || 'Jogador';
@@ -987,13 +1062,12 @@
                 if (idx === -1) return;
                 const official = APP.gmState.sheets[idx];
 
-                // SEGURANÇA DO HOST: Valida se o remetente é o dono legítimo desta ficha!
+                // SEGURANÇA DO HOST: Valida se o remetente é o dono legítimo desta ficha
                 if (official.ownerPeerId !== pid) {
                   hostSendDirectAlert(pid, 'Alteração Rejeitada', 'Você só pode editar a sua própria ficha.', 'error');
                   return;
                 }
 
-                // Preserva campos de controle que só o Mestre altera
                 const merged = {
                   ...incoming,
                   id: official.id,
@@ -1002,7 +1076,6 @@
                 };
                 APP.gmState.sheets[idx] = merged;
 
-                // Não destrói o foco se o Mestre estiver editando outra coisa ou a mesma ficha
                 const skipFullHostRender = APP.activeTab === 'sheet' && APP.activeSheetId === merged.id && isFocusInsideSheetEditor();
                 hostCommitAndBroadcast({ renderHost: !skipFullHostRender });
                 if (skipFullHostRender) patchSheetDOM(merged);
@@ -1021,8 +1094,7 @@
 
               if (data.type === 'push_roll') {
                 const roll = APP.gmState.rolls.find(r => r.id === data.rollId);
-                if (!roll) return;
-                if (roll.ownerPeerId !== pid) return;
+                if (!roll || roll.ownerPeerId !== pid) return;
                 const sheet = APP.gmState.sheets.find(sh => sh.id === roll.sheetId && sh.ownerPeerId === pid);
                 const result = applyPushToRoll(roll, sheet, !!data.forceOverride);
                 if (!result.ok) {
@@ -1035,15 +1107,19 @@
               }
             }
 
-            function handlePlayerIncoming(data) {
+            function handlePlayerIncoming(data, transport = 'local') {
               if (!data || !data.type || APP.mode !== 'player') return;
               if (data.targetPeerId && data.targetPeerId !== APP.myPeerId) return;
+              if (markMsgSeen(data.msgId)) return; // evita duplicidade (Firebase + BroadcastChannel)
 
               if (data.type === 'state_sync' && data.payload) {
                 if (data.payload.syncSeq < APP.lastSyncSeq) return;
                 APP.lastSyncSeq = data.payload.syncSeq;
                 APP.playerViewState = data.payload;
-                updateConnectionBadge('online', APP.hostConn?.open ? 'Conectado (WebRTC)' : 'Conectado (Local)');
+                updateConnectionBadge(
+                  'online',
+                  APP.fbConnected ? 'Conectado (Firebase)' : (transport === 'firebase' ? 'Conectado (Firebase)' : 'Conectado (Local)')
+                );
 
                 document.getElementById('nav-campaign-title').textContent = data.payload.campaignName || 'Mesa Urbana';
                 const partyBtn = document.getElementById('ptab-party');
@@ -1054,7 +1130,6 @@
                   if (APP.activeTab === 'party') APP.activeTab = 'sheet';
                 }
 
-                // Atualiza a tela preservando foco se o jogador estiver digitando na própria ficha!
                 if (APP.activeTab === 'sheet' && data.payload.mySheet) {
                   if (APP.activeSheetId === data.payload.mySheet.id && isFocusInsideSheetEditor()) {
                     patchSheetDOM(data.payload.mySheet);
@@ -1125,7 +1200,6 @@
               APP.mode = 'host';
               APP.roomCode = code;
 
-              // Carrega autosave se existir, senão nasce 100% limpa (zero spoilers)
               const saved = localStorage.getItem(storageKey(code));
               if (saved) {
                 try {
@@ -1149,40 +1223,50 @@
             function initHostNetworking(code) {
               cleanupNetworking();
 
-              // 1. BroadcastChannel (fallback local instantâneo entre abas do mesmo navegador)
+              // 1. Fallback local entre abas (BroadcastChannel)
               if ('BroadcastChannel' in window) {
                 APP.bc = new BroadcastChannel(`invincible_vtt_room_${code}`);
-                APP.bc.onmessage = (ev) => handleHostIncoming(ev.data, 'bc', null);
+                APP.bc.onmessage = (ev) => handleHostIncoming(ev.data, 'bc');
               }
 
-              // 2. PeerJS WebRTC P2P
-              if (typeof Peer !== 'undefined') {
-                updateConnectionBadge('connecting', 'Iniciando P2P...');
-                const hostPeerId = `invincible-vtt-host-${code}`;
-                try {
-                  APP.peer = new Peer(hostPeerId, { debug: 0 });
-                  APP.peer.on('open', () => {
-                    updateConnectionBadge('online', 'P2P WebRTC + Local');
-                  });
-                  APP.peer.on('connection', (conn) => {
-                    conn.on('data', (data) => handleHostIncoming(data, 'peer', conn));
-                    conn.on('close', () => {
-                      // Atualiza badge online no painel
-                      if (APP.activeTab === 'gm-dashboard') renderGMDashboard();
-                    });
-                  });
-                  APP.peer.on('error', (err) => {
-                    console.warn('PeerJS Host fallback:', err.type);
-                    updateConnectionBadge('local', 'Modo Local (BroadcastChannel)');
-                  });
-                } catch (e) {
-                  updateConnectionBadge('local', 'Modo Local (BroadcastChannel)');
-                }
+              // 2. Firebase Realtime Database: escuta rooms/${roomCode}/inbox
+              const db = getFirebaseDB();
+              if (db) {
+                updateConnectionBadge('connecting', 'Conectando ao Firebase...');
+
+                const connRef = db.ref('.info/connected');
+                const onConn = (snap) => {
+                  APP.fbConnected = Boolean(snap.val());
+                  updateConnectionBadge(
+                    APP.fbConnected ? 'online' : 'local',
+                    APP.fbConnected ? 'Firebase RTDB + Local' : 'Modo Local (Reconectando...)'
+                  );
+                };
+                connRef.on('value', onConn);
+                APP.fbListeners.push({ ref: connRef, event: 'value', fn: onConn });
+
+                const inboxRef = db.ref(`rooms/${code}/inbox`);
+                const onInboxChild = (snap) => {
+                  const val = snap.val();
+                  // Apaga cada nó da inbox imediatamente após ler
+                  snap.ref.remove().catch(() => {});
+                  if (!val || !val.json) return;
+                  try {
+                    const data = JSON.parse(val.json);
+                    // Ignora pings antigos acumulados antes de o Mestre abrir a sala
+                    if (data.type === 'ping' && val.ts && (Date.now() - val.ts > 45000)) return;
+                    handleHostIncoming(data, 'firebase');
+                  } catch (e) {
+                    console.warn('JSON inválido em inbox:', e);
+                  }
+                };
+                inboxRef.on('child_added', onInboxChild);
+                APP.fbListeners.push({ ref: inboxRef, event: 'child_added', fn: onInboxChild });
               } else {
                 updateConnectionBadge('local', 'Modo Local (BroadcastChannel)');
               }
 
-              // Atualiza status online/offline periodicamente
+              // Atualiza indicador online/offline no painel do Mestre
               APP.heartbeatTimer = setInterval(() => {
                 if (APP.mode === 'host' && APP.activeTab === 'gm-dashboard') {
                   renderGMDashboard();
@@ -1206,6 +1290,7 @@
               APP.myPlayerName = name;
               APP.roomCode = code;
               APP.lastSyncSeq = 0;
+              APP.lastToastTs = Date.now() - 1000;
 
               initPlayerNetworking(code);
               enterAppShell();
@@ -1216,40 +1301,73 @@
               cleanupNetworking();
               updateConnectionBadge('connecting', 'Conectando ao Mestre...');
 
-              // 1. BroadcastChannel (conecta instantaneamente se o Mestre estiver noutra aba do mesmo navegador)
+              // 1. Fallback local entre abas (BroadcastChannel)
               if ('BroadcastChannel' in window) {
                 APP.bc = new BroadcastChannel(`invincible_vtt_room_${code}`);
-                APP.bc.onmessage = (ev) => handlePlayerIncoming(ev.data);
-                APP.bc.postMessage({ type: 'hello', senderPeerId: APP.myPeerId, senderName: APP.myPlayerName });
+                APP.bc.onmessage = (ev) => handlePlayerIncoming(ev.data, 'bc');
               }
 
-              // 2. PeerJS WebRTC (conecta pela internet a outro PC/celular)
-              if (typeof Peer !== 'undefined') {
-                try {
-                  APP.peer = new Peer(undefined, { debug: 0 });
-                  APP.peer.on('open', () => {
-                    const conn = APP.peer.connect(`invincible-vtt-host-${code}`, { reliable: true });
-                    APP.hostConn = conn;
-                    conn.on('open', () => {
-                      updateConnectionBadge('online', 'Conectado (WebRTC)');
-                      conn.send({ type: 'hello', senderPeerId: APP.myPeerId, senderName: APP.myPlayerName });
-                    });
-                    conn.on('data', (data) => handlePlayerIncoming(data));
-                    conn.on('close', () => {
-                      updateConnectionBadge('disconnected', 'Conexão perdida');
-                      showToast('Desconectado', 'A conexão com o Mestre foi interrompida.', 'error');
-                    });
-                  });
-                  APP.peer.on('error', (err) => {
-                    console.warn('PeerJS Player info:', err.type);
+              // 2. Firebase Realtime Database: escuta state e toast exclusivos deste playerId
+              const db = getFirebaseDB();
+              if (db) {
+                const connRef = db.ref('.info/connected');
+                const onConn = (snap) => {
+                  APP.fbConnected = Boolean(snap.val());
+                  if (APP.fbConnected) {
+                    updateConnectionBadge(
+                      APP.lastSyncSeq > 0 ? 'online' : 'connecting',
+                      APP.lastSyncSeq > 0 ? 'Conectado (Firebase)' : 'Firebase OK (Aguardando Mestre...)'
+                    );
                     if (APP.lastSyncSeq === 0) {
-                      updateConnectionBadge('connecting', 'Aguardando Mestre (Local/P2P)...');
+                      playerSendToHost({ type: 'hello' });
                     }
-                  });
-                } catch (e) {}
+                  } else {
+                    updateConnectionBadge(
+                      APP.lastSyncSeq > 0 ? 'local' : 'disconnected',
+                      APP.lastSyncSeq > 0 ? 'Modo Local (Sem Firebase)' : 'Desconectado'
+                    );
+                  }
+                };
+                connRef.on('value', onConn);
+                APP.fbListeners.push({ ref: connRef, event: 'value', fn: onConn });
+
+                const stateRef = db.ref(`rooms/${code}/clients/${APP.myPeerId}/state`);
+                const onStateVal = (snap) => {
+                  const val = snap.val();
+                  if (!val || !val.json) return;
+                  try {
+                    const msg = JSON.parse(val.json);
+                    handlePlayerIncoming(msg, 'firebase');
+                  } catch (e) {
+                    console.warn('JSON inválido em clients/state:', e);
+                  }
+                };
+                stateRef.on('value', onStateVal);
+                APP.fbListeners.push({ ref: stateRef, event: 'value', fn: onStateVal });
+
+                const toastRef = db.ref(`rooms/${code}/clients/${APP.myPeerId}/toast`);
+                const onToastVal = (snap) => {
+                  const val = snap.val();
+                  if (!val || !val.json) return;
+                  if (val.ts && val.ts <= APP.lastToastTs) return; // ignora alertas antigos ao reconectar
+                  APP.lastToastTs = val.ts || Date.now();
+                  try {
+                    const msg = JSON.parse(val.json);
+                    handlePlayerIncoming(msg, 'firebase');
+                  } catch (e) {
+                    console.warn('JSON inválido em clients/toast:', e);
+                  }
+                };
+                toastRef.on('value', onToastVal);
+                APP.fbListeners.push({ ref: toastRef, event: 'value', fn: onToastVal });
+              } else {
+                updateConnectionBadge('local', 'Modo Local (BroadcastChannel)');
               }
 
-              // Heartbeat a cada 8s
+              // Envia saudação inicial (tanto por Firebase quanto por BroadcastChannel)
+              playerSendToHost({ type: 'hello' });
+
+              // Heartbeat a cada 8s (mantém presença online no painel do Mestre)
               APP.heartbeatTimer = setInterval(() => {
                 if (APP.mode === 'player') {
                   playerSendToHost({ type: APP.lastSyncSeq === 0 ? 'hello' : 'ping' });
@@ -1258,11 +1376,24 @@
             }
 
             function cleanupNetworking() {
-              if (APP.heartbeatTimer) { clearInterval(APP.heartbeatTimer); APP.heartbeatTimer = null; }
-              if (APP.hostConn) { try { APP.hostConn.close(); } catch (e) {} APP.hostConn = null; }
-              if (APP.peer) { try { APP.peer.destroy(); } catch (e) {} APP.peer = null; }
-              if (APP.bc) { try { APP.bc.close(); } catch (e) {} APP.bc = null; }
+              if (APP.heartbeatTimer) {
+                clearInterval(APP.heartbeatTimer);
+                APP.heartbeatTimer = null;
+              }
+              // Remove todos os listeners ativos do Firebase (.off) ao sair da sala
+              if (APP.fbListeners && APP.fbListeners.length > 0) {
+                APP.fbListeners.forEach(({ ref, event, fn }) => {
+                  try { ref.off(event, fn); } catch (e) {}
+                });
+                APP.fbListeners = [];
+              }
+              APP.fbConnected = false;
+              if (APP.bc) {
+                try { APP.bc.close(); } catch (e) {}
+                APP.bc = null;
+              }
               APP.connectedPeers.clear();
+              APP.seenMsgIds.clear();
             }
 
             function enterAppShell() {
