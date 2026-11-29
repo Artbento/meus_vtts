@@ -89,28 +89,30 @@
     // =========================================================================
     // Basta copiar um bloco { ... } para adicionar um novo RPG no futuro.
     // "folder" deve ser o nome EXATO da pasta no seu repositório GitHub.
-    const MESAS = [
-      {
+    const MESAS =[
+        {
         title: 'Legend In The Mist',
-        subtitle: 'Pokémon • Era Antiga (Oneshot)',
-        description: 'Fichas 2+2, rolador 2d6 + Poder, Escudo da Narradora e Mesa de Som.',
+        subtitle: 'Era Antiga (Oneshot)',
+        description: 'Um mundo de lendas, tradições esquecidas e heróis improváveis.',
         folder: 'ficha_legend',
         icon: '🍃',
         badge: 'Ativo',
         accent: '#5c8a68',      // cor de destaque da borda e botão
         roomParam: 'sala'       // parâmetro de URL para entrar direto (?sala=CODIGO)
-      },
-      {
+        }
+      
+        ,{
         title: 'Invincible RPG',
-        subtitle: 'Super-Heróis',
-        description: 'Hub de fichas interativas, rolador integrado e painel do Mestre em tempo real.',
+        subtitle: 'O Caminho até a Ascenção',
+        description: 'O que é ser um herói? Talvez seja se tornar INVENCÍVEL.',
         folder: 'ficha_invincible',
         icon: '⚡',
         badge: 'Pronto',
         accent: '#e0a92b',
         roomParam: 'sala'
-      },
-      {
+      }
+      /*
+        ,{
         title: 'Daggerheart',
         subtitle: 'Fantasia Heroica',
         description: 'Fichas de personagem, rolador e controle de mesa sincronizado.',
@@ -121,8 +123,7 @@
         roomParam: 'sala'
       }
       // Para adicionar outro RPG, descomente e edite o exemplo abaixo:
-      /*
-      ,{
+        ,{
         title: 'Ordem Paranormal',
         subtitle: 'Investigação & Terror',
         description: 'Pasta confidencial de agentes, rolador e escudo oculto.',
