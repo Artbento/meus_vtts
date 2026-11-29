@@ -49,8 +49,9 @@
     };
   </script>
 
-  <!-- PeerJS CDN -->
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- Firebase SDK v10 Compat (Realtime Database) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
   <style>
     :root {
@@ -404,6 +405,8 @@
   <script>
   (() => {
     'use strict';
+
+    const FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.firebaseio.com/';
 
     /* =====================================================================
        1. CONSTANTS & DAGGERHEART RULES DATA
@@ -794,11 +797,14 @@
         gmMod: 0,
         gmSecret: false,
       },
-      // Network
-      peer: null,
-      hostConn: null,
+      // Network (Firebase Realtime Database + BroadcastChannel fallback)
+      fbDb: null,
+      fbConnected: false,
+      fbListeners: [], // { ref, eventType, handler } para remoção via .off()
+      fbFallbackTimer: null,
+      lastToastTs: 0,
       bc: null,
-      guests: new Map(), // peerId -> { peerId, name, conn, via, lastSeen }
+      guests: new Map(), // peerId -> { peerId, name, via, lastSeen }
       connStatus: 'offline', // 'offline' | 'connecting' | 'online' | 'local-bc'
       editDebounceTimer: null,
       heartbeatTimer: null,
@@ -958,11 +964,34 @@
       }
     };
 
-    /* =====================================================================
-       6. NETWORKING: PEERJS + BROADCASTCHANNEL FALLBACK
-       ===================================================================== */
-    function peerHostId(code) {
-      return 'dh-vtt-host-' + sanitizeRoomCode(code).toLowerCase();
+    /*======================================================================
+      6. NETWORKING: FIREBASE REALTIME DATABASE + BROADCASTCHANNEL FALLBACK
+      ====================================================================== */
+    function isFirebaseConfigured() {
+      return (
+        typeof firebase !== 'undefined' &&
+        typeof FIREBASE_DB_URL === 'string' &&
+        FIREBASE_DB_URL.trim().startsWith('http') &&
+        !FIREBASE_DB_URL.includes('COLE_SUA_URL_AQUI')
+      );
+    }
+
+    function initFirebaseDb() {
+      if (!isFirebaseConfigured()) return null;
+      try {
+        if (!firebase.apps.length) {
+          firebase.initializeApp({ databaseURL: FIREBASE_DB_URL.trim() });
+        }
+        return firebase.database();
+      } catch (e) {
+        console.warn('Falha ao inicializar Firebase:', e);
+        return null;
+      }
+    }
+
+    function addFbListener(ref, eventType, handler) {
+      ref.on(eventType, handler);
+      App.fbListeners.push({ ref, eventType, handler });
     }
 
     function updateConnIndicator(status, text) {
@@ -980,66 +1009,67 @@
 
     function setupHostNetwork() {
       cleanupNetwork();
-      updateConnIndicator('connecting', 'Iniciando sala P2P...');
+      updateConnIndicator('connecting', 'Iniciando sala...');
 
-      // 1) BroadcastChannel (instant same-browser multi-tab fallback)
+      // 1) BroadcastChannel (fallback instantâneo para abas locais)
       if (typeof BroadcastChannel !== 'undefined') {
         App.bc = new BroadcastChannel('dh-vtt-bc-' + App.roomCode);
         App.bc.onmessage = (ev) => {
           const msg = ev.data;
           if (!msg || msg.fromRole !== 'guest') return;
-          handleHostIncomingMessage(msg.senderPeerId, msg, 'bc', null);
+          handleHostIncomingMessage(msg.senderPeerId, msg, 'bc');
         };
       }
 
-      // 2) PeerJS WebRTC
-      if (typeof Peer !== 'undefined') {
-        try {
-          App.peer = new Peer(peerHostId(App.roomCode), { debug: 0 });
-          App.peer.on('open', () => {
-            updateConnIndicator('online', 'Online P2P + Local');
-            showToast('Sala Aberta!', `Código ${App.roomCode} pronto para receber jogadores.`, 'hope');
-          });
-          App.peer.on('connection', (conn) => {
-            conn.on('data', (data) => {
-              if (!data || typeof data !== 'object') return;
-              handleHostIncomingMessage(data.senderPeerId || conn.peer, data, 'peer', conn);
-            });
-            conn.on('close', () => {
-              for (const [pid, g] of App.guests.entries()) {
-                if (g.conn === conn) {
-                  App.guests.delete(pid);
-                  showToast('Jogador desconectado', `${g.name} saiu da mesa.`, 'info', 3000);
-                  broadcastStateToGuests();
-                  renderCurrentTab();
-                  break;
-                }
-              }
-            });
-          });
-          App.peer.on('error', (err) => {
-            console.warn('PeerJS Host error:', err);
-            if (err.type === 'unavailable-id') {
-              updateConnIndicator('local-bc', 'Modo Local (ID P2P em uso)');
-              showToast('Aviso P2P', 'Este código já está em uso na rede PeerJS. Funcionando via BroadcastChannel local ou troque o código.', 'danger', 6000);
-            } else {
-              updateConnIndicator('local-bc', 'Fallback Local (BroadcastChannel)');
-            }
-          });
-        } catch (e) {
-          updateConnIndicator('local-bc', 'Fallback Local (BroadcastChannel)');
-        }
+      // 2) Firebase Realtime Database
+      App.fbDb = initFirebaseDb();
+      if (App.fbDb) {
+        const connectedRef = App.fbDb.ref('.info/connected');
+        addFbListener(connectedRef, 'value', (snap) => {
+          App.fbConnected = snap.val() === true;
+          if (App.fbConnected) {
+            updateConnIndicator('online', 'Online (Firebase + Local)');
+          } else {
+            updateConnIndicator('local-bc', 'Reconectando Firebase (Local ativo)');
+          }
+        });
+
+        const inboxRef = App.fbDb.ref(`rooms/${App.roomCode}/inbox`);
+        addFbListener(inboxRef, 'child_added', (snap) => {
+          const val = snap.val();
+          // Apaga o nó assim que lê
+          snap.ref.remove().catch(() => {});
+          if (!val || !val.json) return;
+          // Ignora mensagens antigas (>30s) de sessões anteriores
+          if (val.ts && Date.now() - val.ts > 30000) return;
+          try {
+            const msg = JSON.parse(val.json);
+            if (!msg || msg.fromRole !== 'guest') return;
+            handleHostIncomingMessage(msg.senderPeerId, msg, 'firebase');
+          } catch (e) {
+            console.warn('Mensagem inválida no inbox:', e);
+          }
+        });
+
+        showToast('Sala Aberta!', `Código ${App.roomCode} sincronizando via Firebase.`, 'hope');
       } else {
         updateConnIndicator('local-bc', 'Modo Local (BroadcastChannel)');
+        showToast(
+          'Modo Local Ativo',
+          'Configure FIREBASE_DB_URL no código para jogar online. Abas locais seguem funcionando via BroadcastChannel.',
+          'info',
+          5500
+        );
       }
 
-      // Heartbeat cleanup for BroadcastChannel guests
+      // Limpeza de jogadores inativos (Firebase e BroadcastChannel)
       App.heartbeatTimer = setInterval(() => {
         const now = Date.now();
         let changed = false;
         App.guests.forEach((g, pid) => {
-          if (g.via === 'bc' && now - g.lastSeen > 15000) {
+          if (now - g.lastSeen > 25000) {
             App.guests.delete(pid);
+            showToast('Jogador desconectado', `${g.name} ficou inativo e saiu da mesa.`, 'info', 3000);
             changed = true;
           }
         });
@@ -1047,13 +1077,17 @@
           broadcastStateToGuests();
           renderCurrentTab();
         }
-      }, 5000);
+      }, 6000);
     }
 
     function sendToGuest(guest, payload) {
       const packet = { ...payload, fromRole: 'host', targetPeerId: guest.peerId };
-      if (guest.via === 'peer' && guest.conn && guest.conn.open) {
-        try { guest.conn.send(packet); } catch (e) {}
+      if (guest.via === 'firebase' && App.fbDb) {
+        const subPath = payload.type === 'GM_ALERT' ? 'toast' : 'state';
+        const ref = App.fbDb.ref(`rooms/${App.roomCode}/clients/${guest.peerId}/${subPath}`);
+        ref.set({ ts: Date.now(), json: JSON.stringify(packet) }).catch((e) => {
+          console.warn(`Erro ao enviar ${subPath} via Firebase:`, e);
+        });
       } else if (App.bc) {
         try { App.bc.postMessage(packet); } catch (e) {}
       }
@@ -1068,8 +1102,8 @@
       });
     }
 
-    function handleHostIncomingMessage(senderPeerId, msg, via, conn) {
-      if (!msg || !msg.type) return;
+    function handleHostIncomingMessage(senderPeerId, msg, via) {
+      if (!msg || !msg.type || !senderPeerId) return;
 
       if (msg.type === 'HELLO') {
         const guestName = (msg.name || 'Jogador').slice(0, 28);
@@ -1077,12 +1111,11 @@
         App.guests.set(senderPeerId, {
           peerId: senderPeerId,
           name: guestName,
-          conn: conn || (existing ? existing.conn : null),
-          via: conn ? 'peer' : via,
+          via: via,
           lastSeen: Date.now(),
         });
 
-        // Rebind sheet if same player name previously owned it and old peer is offline
+        // Reassocia ficha se o mesmo nome já era dono e o peer antigo está offline
         App.state.sheets.forEach(s => {
           if (s.ownerName && s.ownerName.toLowerCase() === guestName.toLowerCase() && !App.guests.has(s.ownerPeerId)) {
             s.ownerPeerId = senderPeerId;
@@ -1097,8 +1130,22 @@
         return;
       }
 
+      if (msg.type === 'BYE') {
+        const departing = App.guests.get(senderPeerId);
+        if (departing) {
+          App.guests.delete(senderPeerId);
+          showToast('Jogador desconectado', `${departing.name} saiu da mesa.`, 'info', 3000);
+          broadcastStateToGuests();
+          renderCurrentTab();
+        }
+        return;
+      }
+
       const guest = App.guests.get(senderPeerId);
-      if (guest) guest.lastSeen = Date.now();
+      if (guest) {
+        guest.lastSeen = Date.now();
+        guest.via = via;
+      }
 
       if (msg.type === 'HEARTBEAT') return;
 
@@ -1113,7 +1160,6 @@
           if (guest) sendToGuest(guest, { type: 'GM_ALERT', title: 'Ficha Ocupada', message: 'Outro jogador online já assumiu esta ficha.', variant: 'danger' });
           return;
         }
-        // Release any previously held sheet by this peer
         App.state.sheets.forEach(s => {
           if (s.ownerPeerId === senderPeerId && s.id !== sheet.id) {
             s.ownerPeerId = null;
@@ -1159,7 +1205,7 @@
         const idx = App.state.sheets.findIndex(s => s.id === incoming.id);
         if (idx === -1) return;
         const current = App.state.sheets[idx];
-        // STRICT HOST AUTHORITY VALIDATION: Guest can ONLY edit their own unlocked sheet
+        // VALIDAÇÃO ESTRITA DO HOST: convidado só edita a própria ficha destravada
         if (current.ownerPeerId !== senderPeerId) {
           if (guest) sendToGuest(guest, { type: 'GM_ALERT', title: 'Permissão Negada', message: 'Você só pode editar a sua própria ficha.', variant: 'danger' });
           return;
@@ -1169,7 +1215,6 @@
           broadcastStateToGuests();
           return;
         }
-        // Preserve host-controlled ownership & lock flags
         const merged = {
           ...current,
           ...incoming,
@@ -1193,7 +1238,7 @@
         if (!roll) return;
         roll.id = roll.id || uid('roll');
         roll.timestamp = Date.now();
-        roll.isSecret = false; // Guests cannot make hidden GM rolls
+        roll.isSecret = false;
         processRollOnHost(roll, senderPeerId);
         return;
       }
@@ -1203,7 +1248,6 @@
       App.state.rollLog.unshift(roll);
       if (App.state.rollLog.length > 100) App.state.rollLog.length = 100;
 
-      // Auto-apply Daggerheart Fear/Hope/Crit rules
       if (roll.kind === 'duality') {
         if (roll.outcome === 'fear' && App.state.settings.autoTrackFear) {
           App.state.scene.fearPool = Math.min(20, (App.state.scene.fearPool || 0) + 1);
@@ -1239,78 +1283,93 @@
     function setupGuestNetwork() {
       cleanupNetwork();
       updateConnIndicator('connecting', 'Conectando ao Mestre...');
-      let connectedViaAny = false;
+      App.lastToastTs = Date.now();
 
-      // 1) BroadcastChannel (same browser tab fallback)
+      // 1) BroadcastChannel (fallback para abas locais no mesmo navegador)
       if (typeof BroadcastChannel !== 'undefined') {
         App.bc = new BroadcastChannel('dh-vtt-bc-' + App.roomCode);
         App.bc.onmessage = (ev) => {
           const msg = ev.data;
           if (!msg || msg.fromRole !== 'host') return;
           if (msg.targetPeerId && msg.targetPeerId !== App.myPeerId) return;
-          if (!connectedViaAny) {
-            connectedViaAny = true;
+          if (!App.fbConnected) {
             updateConnIndicator('local-bc', 'Conectado (Local)');
           }
           handleGuestIncomingMessage(msg);
         };
-        // Send HELLO over BroadcastChannel immediately
+      }
+
+      // 2) Firebase Realtime Database
+      App.fbDb = initFirebaseDb();
+      if (App.fbDb) {
+        const stateRef = App.fbDb.ref(`rooms/${App.roomCode}/clients/${App.myPeerId}/state`);
+        addFbListener(stateRef, 'value', (snap) => {
+          const val = snap.val();
+          if (!val || !val.json) return;
+          try {
+            const msg = JSON.parse(val.json);
+            updateConnIndicator('online', 'Conectado (Firebase)');
+            handleGuestIncomingMessage(msg);
+          } catch (e) {
+            console.warn('Erro ao ler state do Firebase:', e);
+          }
+        });
+
+        const toastRef = App.fbDb.ref(`rooms/${App.roomCode}/clients/${App.myPeerId}/toast`);
+        addFbListener(toastRef, 'value', (snap) => {
+          const val = snap.val();
+          if (!val || !val.json) return;
+          if (val.ts && val.ts <= App.lastToastTs) return;
+          App.lastToastTs = val.ts || Date.now();
+          try {
+            const msg = JSON.parse(val.json);
+            handleGuestIncomingMessage(msg);
+          } catch (e) {
+            console.warn('Erro ao ler toast do Firebase:', e);
+          }
+        });
+
+        const connectedRef = App.fbDb.ref('.info/connected');
+        addFbListener(connectedRef, 'value', (snap) => {
+          const isConn = snap.val() === true;
+          App.fbConnected = isConn;
+          if (isConn) {
+            if (!App.state) updateConnIndicator('connecting', 'Firebase OK • Aguardando Mestre...');
+            else updateConnIndicator('online', 'Conectado (Firebase)');
+            sendToHost({ type: 'HELLO' });
+          } else {
+            updateConnIndicator('connecting', 'Reconectando...');
+          }
+        });
+
+        // Se Firebase não conectar em 2.5s (ex: offline), tenta BroadcastChannel local
+        App.fbFallbackTimer = setTimeout(() => {
+          if (!App.fbConnected && App.bc) {
+            App.bc.postMessage({ type: 'HELLO', fromRole: 'guest', senderPeerId: App.myPeerId, name: App.myName });
+          }
+        }, 2500);
+      } else if (App.bc) {
+        updateConnIndicator('connecting', 'Buscando Mestre local...');
         App.bc.postMessage({ type: 'HELLO', fromRole: 'guest', senderPeerId: App.myPeerId, name: App.myName });
       }
 
-      // 2) PeerJS WebRTC
-      if (typeof Peer !== 'undefined') {
-        try {
-          App.peer = new Peer(undefined, { debug: 0 });
-          App.peer.on('open', () => {
-            const conn = App.peer.connect(peerHostId(App.roomCode), { reliable: true });
-            App.hostConn = conn;
-            conn.on('open', () => {
-              connectedViaAny = true;
-              updateConnIndicator('online', 'Conectado (P2P)');
-              conn.send({ type: 'HELLO', fromRole: 'guest', senderPeerId: App.myPeerId, name: App.myName });
-            });
-            conn.on('data', (data) => {
-              if (!data || typeof data !== 'object') return;
-              handleGuestIncomingMessage(data);
-            });
-            conn.on('close', () => {
-              updateConnIndicator('offline', 'Desconectado do Mestre');
-              showToast('Conexão Perdida', 'O Mestre fechou a sala ou a conexão caiu.', 'danger', 6000);
-            });
-          });
-          App.peer.on('error', (err) => {
-            console.warn('PeerJS Guest error:', err);
-            if (!connectedViaAny) {
-              updateConnIndicator('connecting', 'Aguardando Host (P2P/Local)...');
-            }
-          });
-        } catch (e) {
-          console.warn('PeerJS init error:', e);
-        }
-      }
-
-      // Heartbeat for BroadcastChannel & reconnect probe
+      // Heartbeat periódico (e reenvio de HELLO enquanto aguarda o Host)
       App.heartbeatTimer = setInterval(() => {
-        if (App.hostConn && App.hostConn.open) {
-          App.hostConn.send({ type: 'HEARTBEAT', fromRole: 'guest', senderPeerId: App.myPeerId });
-        } else if (App.bc) {
-          App.bc.postMessage({
-            type: App.state ? 'HEARTBEAT' : 'HELLO',
-            fromRole: 'guest',
-            senderPeerId: App.myPeerId,
-            name: App.myName,
-          });
-        }
-      }, 4000);
+        sendToHost({ type: App.state ? 'HEARTBEAT' : 'HELLO' });
+      }, 8000);
     }
 
     function sendToHost(payload) {
       const packet = { ...payload, fromRole: 'guest', senderPeerId: App.myPeerId, name: App.myName };
-      if (App.hostConn && App.hostConn.open) {
-        App.hostConn.send(packet);
+      if (App.fbDb && App.fbConnected) {
+        App.fbDb.ref(`rooms/${App.roomCode}/inbox`)
+          .push({ ts: Date.now(), json: JSON.stringify(packet) })
+          .catch((e) => {
+            console.warn('Falha no push Firebase, tentando BroadcastChannel:', e);
+            if (App.bc) { try { App.bc.postMessage(packet); } catch (_) {} }
+          });
       } else if (App.bc) {
-        App.bc.postMessage(packet);
+        try { App.bc.postMessage(packet); } catch (e) {}
       } else {
         showToast('Sem Conexão', 'Não foi possível enviar para o Mestre.', 'danger');
       }
@@ -1321,7 +1380,6 @@
         App.state = msg.state;
         updateTopBarFear();
 
-        // Auto-select owned sheet if any
         const mySheet = (App.state.sheets || []).find(s => s.ownerPeerId === App.myPeerId);
         if (mySheet) {
           App.activeSheetId = mySheet.id;
@@ -1347,8 +1405,12 @@
 
     function cleanupNetwork() {
       if (App.heartbeatTimer) { clearInterval(App.heartbeatTimer); App.heartbeatTimer = null; }
-      if (App.hostConn) { try { App.hostConn.close(); } catch (e) {} App.hostConn = null; }
-      if (App.peer) { try { App.peer.destroy(); } catch (e) {} App.peer = null; }
+      if (App.fbFallbackTimer) { clearTimeout(App.fbFallbackTimer); App.fbFallbackTimer = null; }
+      App.fbListeners.forEach(({ ref, eventType, handler }) => {
+        try { ref.off(eventType, handler); } catch (e) {}
+      });
+      App.fbListeners = [];
+      App.fbConnected = false;
       if (App.bc) { try { App.bc.close(); } catch (e) {} App.bc = null; }
       App.guests.clear();
     }
@@ -1512,6 +1574,7 @@
           ? 'Fechar a sala agora desconectará os jogadores conectados. Seus dados continuam salvos localmente neste navegador.'
           : 'Deseja desconectar e voltar ao lobby inicial?',
         () => {
+          if (App.role === 'guest') sendToHost({ type: 'BYE' });
           cleanupNetwork();
           App.role = null;
           App.state = null;
