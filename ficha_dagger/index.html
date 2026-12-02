@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Daggerheart — Hub de Mesa Virtual P2P</title>
+  <title>Daggerheart — Hub de Mesa Virtual</title>
 
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -222,6 +222,10 @@
   <!-- Hidden File Input for JSON Imports -->
   <input type="file" id="json-file-input" accept=".json,application/json" class="hidden" />
 
+  <!-- HTML5 Native Audio Channels (2 Independent Channels) -->
+  <audio id="dh-audio-music" preload="auto" class="hidden"></audio>
+  <audio id="dh-audio-ambience" preload="auto" class="hidden"></audio>
+
   <!-- ========================================================= -->
   <!-- LOBBY VIEW                                                -->
   <!-- ========================================================= -->
@@ -230,13 +234,13 @@
       <!-- Header Brand -->
       <div class="text-center space-y-2">
         <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-obsidian-850 border border-hope-400/30 text-xs font-semibold text-hope-300 tracking-widest uppercase">
-          <span>✦</span> Mesa Virtual P2P em Tempo Real <span>✦</span>
+          <span>✦</span> Mesa Virtual em Tempo Real <span>✦</span>
         </div>
         <h1 class="font-display text-4xl sm:text-5xl font-extrabold tracking-wider bg-gradient-to-r from-hope-300 via-amber-100 to-fear-300 bg-clip-text text-transparent">
           DAGGERHEART HUB
         </h1>
         <p class="text-sm text-slate-400 max-w-xl mx-auto">
-          Conexão direta P2P (WebRTC / BroadcastChannel), Escudo do Mestre com filtragem real anti-spoiler, fichas modulares e rolador de Dados de Dualidade.
+          Sincronização em tempo real (Firebase + BroadcastChannel), Escudo do Mestre com filtragem real anti-spoiler, mesa de som, fichas modulares e rolador de Dados de Dualidade.
         </p>
       </div>
 
@@ -322,7 +326,7 @@
       <div class="flex flex-wrap items-center justify-center gap-4 text-xs text-slate-500">
         <button type="button" onclick="toggleRulesDrawer(true)" class="hover:text-hope-300 transition underline decoration-dotted">📖 Consultar Escudo de Regras</button>
         <span>•</span>
-        <span>Zero servidores externos de dados</span>
+        <span>Sincronização ao vivo sem cadastro</span>
         <span>•</span>
         <span>Compatível com Impressão / PDF</span>
       </div>
@@ -386,6 +390,11 @@
     <nav id="nav-tabs" class="bg-obsidian-900/80 border-b border-slate-800 px-3 sm:px-5">
       <div id="nav-tabs-inner" class="max-w-[1600px] mx-auto flex items-center gap-1 overflow-x-auto py-1.5"></div>
     </nav>
+
+    <!-- Compact Persistent Sound Bar (Hidden on Print) -->
+    <div id="sound-bar" class="no-print bg-obsidian-950/90 border-b border-slate-800/80 px-3 sm:px-5 py-2">
+      <div id="sound-bar-inner" class="max-w-[1600px] mx-auto"></div>
+    </div>
 
     <!-- Workspace Grid -->
     <div id="workspace-grid" class="flex-1 max-w-[1600px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4 p-3 sm:p-5">
@@ -524,6 +533,79 @@
       return prefix + '_' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
     }
 
+    function createEmptyAudioState() {
+      return {
+        hideTrackNames: true, // Marcado por padrão (anti-spoiler)
+        playlists: {
+          music: [],    // { id, title, src } — exclusivo do Mestre (nunca enviado)
+          ambience: [], // { id, title, src } — exclusivo do Mestre (nunca enviado)
+        },
+        channels: {
+          music: {
+            trackId: null,
+            src: '',
+            title: '',
+            playing: false,
+            loop: true,
+            volume: 0.7,
+            playId: null,
+            startedAt: 0,
+          },
+          ambience: {
+            trackId: null,
+            src: '',
+            title: '',
+            playing: false,
+            loop: true,
+            volume: 0.5,
+            playId: null,
+            startedAt: 0,
+          },
+        },
+      };
+    }
+
+    function sanitizeAudioState(raw, forcePaused = false) {
+      const base = createEmptyAudioState();
+      if (!raw || typeof raw !== 'object') return base;
+
+      const cleanList = (arr) => Array.isArray(arr)
+        ? arr
+            .filter(t => t && typeof t === 'object' && typeof t.src === 'string' && t.src.trim())
+            .map(t => ({
+              id: t.id || uid('trk'),
+              title: String(t.title || 'Faixa Sem Título').slice(0, 80),
+              src: t.src.trim(),
+            }))
+        : [];
+
+      const cleanChan = (ch, def) => {
+        if (!ch || typeof ch !== 'object') return { ...def };
+        return {
+          trackId: ch.trackId || null,
+          src: typeof ch.src === 'string' ? ch.src.trim() : '',
+          title: typeof ch.title === 'string' ? ch.title : '',
+          playing: forcePaused ? false : !!ch.playing,
+          loop: ch.loop !== undefined ? !!ch.loop : def.loop,
+          volume: typeof ch.volume === 'number' ? Math.max(0, Math.min(1, ch.volume)) : def.volume,
+          playId: forcePaused ? null : (ch.playId || null),
+          startedAt: forcePaused ? 0 : (Number(ch.startedAt) || 0),
+        };
+      };
+
+      return {
+        hideTrackNames: raw.hideTrackNames !== undefined ? !!raw.hideTrackNames : true,
+        playlists: {
+          music: cleanList(raw.playlists && raw.playlists.music),
+          ambience: cleanList(raw.playlists && raw.playlists.ambience),
+        },
+        channels: {
+          music: cleanChan(raw.channels && raw.channels.music, base.channels.music),
+          ambience: cleanChan(raw.channels && raw.channels.ambience, base.channels.ambience),
+        },
+      };
+    }
+
     function createEmptyTableState(roomCode) {
       return {
         version: 1,
@@ -543,6 +625,7 @@
         sheets: [],    // Character sheets
         threats: [],   // GM Threats / NPCs (strictly filtered before network sync)
         gmNotes: '',   // Strictly GM-only, never sent to players
+        audio: createEmptyAudioState(),
         rollLog: [],   // Public roll feed (+ private GM rolls filtered out)
       };
     }
@@ -732,6 +815,29 @@
             conditions: [...(s.conditions || [])],
           };
         }
+        
+        const audioFull = fullState.audio || createEmptyAudioState();
+        const hideNames = audioFull.hideTrackNames !== false;
+        const filterChannel = (ch, maskedLabel) => {
+          const hasTrack = !!(ch && ch.src);
+          return {
+            src: hasTrack ? ch.src : '',
+            title: !hasTrack ? '' : (hideNames ? maskedLabel : (ch.title || maskedLabel)),
+            playing: hasTrack ? !!ch.playing : false,
+            loop: ch ? !!ch.loop : true,
+            volume: ch && typeof ch.volume === 'number' ? Math.max(0, Math.min(1, ch.volume)) : 0.7,
+            playId: hasTrack ? (ch.playId || null) : null,
+            startedAt: hasTrack ? (Number(ch.startedAt) || 0) : 0,
+          };
+        };
+        const audioForPlayer = {
+          hideTrackNames: hideNames,
+          channels: {
+            music: filterChannel(audioFull.channels && audioFull.channels.music, 'Trilha da Cena'),
+            ambience: filterChannel(audioFull.channels && audioFull.channels.ambience, 'Som Ambiente'),
+          },
+        };
+
         return {
           id: s.id,
           ownerPeerId: s.ownerPeerId,
@@ -808,6 +914,16 @@
       connStatus: 'offline', // 'offline' | 'connecting' | 'online' | 'local-bc'
       editDebounceTimer: null,
       heartbeatTimer: null,
+      audioLocal: { // Local audio preferences (saved in localStorage) & GM draft inputs
+        masterVolume: 0.85,
+        muted: false,
+        unlocked: false,
+        isDraggingMaster: false,
+      },
+      soundDrafts: {
+        music: { title: '', src: '' },
+        ambience: { title: '', src: '' },
+      },
     };
 
     function getOnlinePeerSummaries() {
@@ -1379,6 +1495,8 @@
       if (msg.type === 'STATE_SYNC') {
         App.state = msg.state;
         updateTopBarFear();
+        SoundEngine.syncFromState(App.state.audio);
+        renderSoundBar();
 
         const mySheet = (App.state.sheets || []).find(s => s.ownerPeerId === App.myPeerId);
         if (mySheet) {
@@ -1505,6 +1623,7 @@
         App.state.roomCode = code;
       }
 
+      App.state.audio = sanitizeAudioState(App.state.audio, true);
       App.activeTab = 'party';
       App.activeSheetId = App.state.sheets[0] ? App.state.sheets[0].id : null;
       App.renderedSheetId = null;
@@ -1562,6 +1681,12 @@
       }
 
       updateTopBarFear();
+      SoundEngine.loadLocalPrefs();
+      App.audioLocal.unlocked = (App.role === 'host');
+      if (App.role === 'host' && App.state) {
+        SoundEngine.syncFromState(App.state.audio);
+      }
+      renderSoundBar();
       renderNavTabs();
       renderCurrentTab();
       renderDiceDock();
@@ -1576,6 +1701,7 @@
         () => {
           if (App.role === 'guest') sendToHost({ type: 'BYE' });
           cleanupNetwork();
+          SoundEngine.stopAndClearAll();
           App.role = null;
           App.state = null;
           App.renderedSheetId = null;
@@ -1611,6 +1737,7 @@
         ? [
             { id: 'party', label: '👥 Grupo ao Vivo' },
             { id: 'threats', label: '🛡️ Escudo: Ameaças & NPCs' },
+            { id: 'soundboard', label: '🎵 Mesa de Som' },
             { id: 'scene', label: '🎭 Cena Atual & Notas' },
             { id: 'sheet', label: '📜 Editor de Ficha' },
           ]
@@ -1661,6 +1788,12 @@
       if (App.role === 'host') {
         if (App.activeTab === 'party') renderGMParty();
         else if (App.activeTab === 'threats') renderGMThreats();
+        else if (App.activeTab === 'soundboard') {
+          const sbRoot = document.getElementById('soundboard-root');
+          if (!sbRoot || !document.activeElement || !sbRoot.contains(document.activeElement)) {
+            renderGMSoundboard();
+          }
+        }
         else if (App.activeTab === 'scene') renderSceneView();
         else if (App.activeTab === 'sheet') renderSheetView();
       } else {
@@ -1831,12 +1964,13 @@
     };
 
     window.gmCreateSheet = function() {
-      if (App.role !== 'host') return;
-      const s = createBlankSheet();
-      App.state.sheets.push(s);
-      broadcastStateToGuests();
-      renderGMParty();
-      showToast('Ficha Criada', 'Uma nova ficha em branco foi adicionada à mesa.', 'success');
+    if (App.role !== 'host') return;
+    const s = createBlankSheet();
+    App.state.sheets.push(s);
+    App.activeSheetId = s.id;
+    broadcastStateToGuests();
+    renderCurrentTab();
+    showToast('Ficha Criada', 'Uma nova ficha em branco foi adicionada à mesa.', 'success');
     };
 
     window.gmToggleSheetLock = function(sheetId) {
@@ -4027,6 +4161,862 @@
     };
 
     /* =====================================================================
+    13.5. 2-CHANNEL MP3 SOUNDBOARD ENGINE, COMPACT BAR & GM MIXER TAB
+    ======================================================================== */
+    const AUDIO_PREFS_KEY = 'dh_vtt_audio_prefs_v1';
+    const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+    let audioMixBroadcastTimer = null;
+
+    const SoundEngine = (() => {
+      const meta = {
+        music: { id: 'dh-audio-music', fadeOutMs: 550, fadeInMs: 800, pauseFadeMs: 280 },
+        ambience: { id: 'dh-audio-ambience', fadeOutMs: 400, fadeInMs: 550, pauseFadeMs: 250 },
+      };
+
+      const runtime = {
+        music: { el: null, currentSrc: '', currentPlayId: null, isPlaying: false, sceneVolume: 0.7, fadeTimer: null, fadeSeq: 0 },
+        ambience: { el: null, currentSrc: '', currentPlayId: null, isPlaying: false, sceneVolume: 0.5, fadeTimer: null, fadeSeq: 0 },
+      };
+
+      let bound = false;
+
+      function ensureElements() {
+        if (!runtime.music.el) runtime.music.el = document.getElementById(meta.music.id);
+        if (!runtime.ambience.el) runtime.ambience.el = document.getElementById(meta.ambience.id);
+        if (!bound && runtime.music.el && runtime.ambience.el) {
+          bound = true;
+          ['music', 'ambience'].forEach((key) => {
+            const el = runtime[key].el;
+            el.addEventListener('ended', () => {
+              runtime[key].isPlaying = false;
+              runtime[key].currentPlayId = null;
+              if (App.role === 'host' && App.state && App.state.audio) {
+                const ch = App.state.audio.channels[key];
+                if (ch && !ch.loop) {
+                  ch.playing = false;
+                  ch.playId = null;
+                  ch.startedAt = 0;
+                  broadcastStateToGuests();
+                  renderSoundBar();
+                  if (App.activeTab === 'soundboard') renderGMSoundboard();
+                }
+              } else {
+                renderSoundBar();
+              }
+            });
+            el.addEventListener('error', () => {
+              if (!runtime[key].currentSrc) return;
+              runtime[key].isPlaying = false;
+              showToast(
+                `Erro no Áudio (${key === 'music' ? 'Música Tema' : 'Ambiência'})`,
+                'Não foi possível carregar o arquivo MP3. Verifique o caminho relativo ou link direto.',
+                'danger',
+                5000
+              );
+              renderSoundBar();
+            });
+          });
+        }
+      }
+
+      function loadLocalPrefs() {
+        try {
+          const raw = localStorage.getItem(AUDIO_PREFS_KEY);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          if (typeof parsed.masterVolume === 'number') {
+            App.audioLocal.masterVolume = Math.max(0, Math.min(1, parsed.masterVolume));
+          }
+          if (typeof parsed.muted === 'boolean') {
+            App.audioLocal.muted = parsed.muted;
+          }
+        } catch (e) {}
+      }
+
+      function saveLocalPrefs() {
+        try {
+          localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify({
+            masterVolume: App.audioLocal.masterVolume,
+            muted: App.audioLocal.muted,
+          }));
+        } catch (e) {}
+      }
+
+      function effectiveVolume(key) {
+        const sceneVol = Math.max(0, Math.min(1, Number(runtime[key].sceneVolume) || 0));
+        const localMaster = App.audioLocal.muted ? 0 : Math.max(0, Math.min(1, Number(App.audioLocal.masterVolume) || 0));
+        return Math.max(0, Math.min(1, sceneVol * localMaster));
+      }
+
+      function cancelFade(rt) {
+        if (rt.fadeTimer) {
+          clearInterval(rt.fadeTimer);
+          rt.fadeTimer = null;
+        }
+        rt.fadeSeq++;
+        return rt.fadeSeq;
+      }
+
+      function runFade(rt, fromVol, toVol, durationMs, seq, onDone) {
+        if (rt.fadeTimer) { clearInterval(rt.fadeTimer); rt.fadeTimer = null; }
+        const start = Date.now();
+        const safeFrom = Math.max(0, Math.min(1, fromVol));
+        const safeTo = Math.max(0, Math.min(1, toVol));
+        if (durationMs <= 20 || Math.abs(safeTo - safeFrom) < 0.005) {
+          try { rt.el.volume = safeTo; } catch (e) {}
+          if (onDone && seq === rt.fadeSeq) onDone();
+          return;
+        }
+        try { rt.el.volume = safeFrom; } catch (e) {}
+        rt.fadeTimer = setInterval(() => {
+          if (seq !== rt.fadeSeq) {
+            clearInterval(rt.fadeTimer);
+            rt.fadeTimer = null;
+            return;
+          }
+          const t = Math.min(1, (Date.now() - start) / durationMs);
+          const v = safeFrom + (safeTo - safeFrom) * t;
+          try { rt.el.volume = Math.max(0, Math.min(1, v)); } catch (e) {}
+          if (t >= 1) {
+            clearInterval(rt.fadeTimer);
+            rt.fadeTimer = null;
+            if (onDone && seq === rt.fadeSeq) onDone();
+          }
+        }, 25);
+      }
+
+      function applyLocalVolumes() {
+        ensureElements();
+        ['music', 'ambience'].forEach((key) => {
+          const rt = runtime[key];
+          if (!rt.el) return;
+          if (!rt.fadeTimer) {
+            try { rt.el.volume = effectiveVolume(key); } catch (e) {}
+          }
+        });
+      }
+
+      function startElementPlayback(key, ch, fadeInMs, seq, resetPosition) {
+        const rt = runtime[key];
+        const el = rt.el;
+        el.loop = !!ch.loop;
+
+        const doPlay = () => {
+          if (seq !== rt.fadeSeq) return;
+          try { el.volume = 0; } catch (e) {}
+          const p = el.play();
+          if (p && typeof p.then === 'function') {
+            p.then(() => {
+              if (seq !== rt.fadeSeq) return;
+              rt.isPlaying = true;
+              runFade(rt, 0, effectiveVolume(key), fadeInMs, seq);
+              renderSoundBar();
+            }).catch((err) => {
+              rt.isPlaying = false;
+              if (err && err.name === 'NotAllowedError') {
+                App.audioLocal.unlocked = false;
+                renderSoundBar();
+                showToast('Áudio Bloqueado', 'Clique em "Ativar Áudio da Mesa" na barra superior para liberar o som.', 'hope', 4500);
+              }
+            });
+          } else {
+            rt.isPlaying = true;
+            runFade(rt, 0, effectiveVolume(key), fadeInMs, seq);
+          }
+        };
+
+        if (resetPosition) {
+          const applyLateJoinSeek = () => {
+            if (seq !== rt.fadeSeq) return;
+            try {
+              const elapsed = ch.startedAt ? (Date.now() - ch.startedAt) / 1000 : 0;
+              if (elapsed > 2 && Number.isFinite(el.duration) && el.duration > 1) {
+                if (ch.loop) el.currentTime = elapsed % el.duration;
+                else if (elapsed < el.duration - 0.5) el.currentTime = elapsed;
+                else el.currentTime = 0;
+              } else {
+                el.currentTime = 0;
+              }
+            } catch (e) {}
+          };
+          if (el.readyState >= 1) applyLateJoinSeek();
+          else el.addEventListener('loadedmetadata', applyLateJoinSeek, { once: true });
+        }
+
+        doPlay();
+      }
+
+      function syncChannel(key, ch) {
+        ensureElements();
+        const rt = runtime[key];
+        const cfg = meta[key];
+        const el = rt.el;
+        if (!el) return;
+
+        // Canal vazio
+        if (!ch || !ch.src) {
+          if (rt.currentSrc || rt.isPlaying || !el.paused) {
+            const seq = cancelFade(rt);
+            rt.currentSrc = '';
+            rt.currentPlayId = null;
+            rt.isPlaying = false;
+            runFade(rt, el.volume, 0, 200, seq, () => {
+              try { el.pause(); el.removeAttribute('src'); el.load(); } catch (e) {}
+            });
+          }
+          return;
+        }
+
+        rt.sceneVolume = typeof ch.volume === 'number' ? Math.max(0, Math.min(1, ch.volume)) : 0.7;
+        el.loop = !!ch.loop;
+
+        const trackChanged = ch.src !== rt.currentSrc;
+        const freshPlay = !!(ch.playId && ch.playId !== rt.currentPlayId);
+        const isStopped = !ch.playing && !ch.playId;
+
+        // Se convidado ainda não destravou autoplay, apenas guarda referências até o clique
+        if (App.role === 'guest' && !App.audioLocal.unlocked) {
+          rt.currentSrc = ch.src;
+          rt.currentPlayId = ch.playId || null;
+          rt.isPlaying = false;
+          return;
+        }
+
+        // Caso 1: Troca de faixa ou novo disparo (fade-out suave na anterior -> troca -> fade-in na nova)
+        if (trackChanged || freshPlay) {
+          const seq = cancelFade(rt);
+          const wasActivelyPlaying = rt.isPlaying && !el.paused;
+          rt.currentSrc = ch.src;
+          rt.currentPlayId = ch.playId || null;
+
+          const swapAndMaybePlay = () => {
+            if (seq !== rt.fadeSeq) return;
+            try {
+              el.pause();
+              if (trackChanged || !el.getAttribute('src')) {
+                el.src = ch.src;
+                el.load();
+              } else {
+                el.currentTime = 0;
+              }
+            } catch (e) {}
+
+            if (ch.playing) {
+              startElementPlayback(key, ch, cfg.fadeInMs, seq, true);
+            } else {
+              rt.isPlaying = false;
+            }
+          };
+
+          if (wasActivelyPlaying) {
+            runFade(rt, el.volume, 0, cfg.fadeOutMs, seq, swapAndMaybePlay);
+          } else {
+            swapAndMaybePlay();
+          }
+          return;
+        }
+
+        // Caso 2: Stop (volta ao início)
+        if (isStopped) {
+          const seq = cancelFade(rt);
+          rt.currentPlayId = null;
+          rt.isPlaying = false;
+          const finishStop = () => {
+            try { el.pause(); el.currentTime = 0; } catch (e) {}
+          };
+          if (!el.paused) runFade(rt, el.volume, 0, cfg.pauseFadeMs, seq, finishStop);
+          else finishStop();
+          return;
+        }
+
+        // Caso 3: Pause (mantém posição)
+        if (!ch.playing) {
+          if (rt.isPlaying || !el.paused) {
+            const seq = cancelFade(rt);
+            rt.isPlaying = false;
+            runFade(rt, el.volume, 0, cfg.pauseFadeMs, seq, () => {
+              try { el.pause(); } catch (e) {}
+            });
+          }
+          return;
+        }
+
+        // Caso 4: Retomar de Pause (mesmo playId) ou ajustar volume ao vivo
+        if (ch.playing) {
+          if (!rt.isPlaying || el.paused) {
+            const seq = cancelFade(rt);
+            if (!el.getAttribute('src')) {
+              el.src = ch.src;
+              el.load();
+              startElementPlayback(key, ch, cfg.fadeInMs, seq, true);
+            } else {
+              startElementPlayback(key, ch, cfg.pauseFadeMs + 150, seq, false);
+            }
+          } else if (!rt.fadeTimer) {
+            try { el.volume = effectiveVolume(key); } catch (e) {}
+          }
+        }
+      }
+
+      function syncFromState(audioState) {
+        if (!audioState || !audioState.channels) return;
+        syncChannel('music', audioState.channels.music);
+        syncChannel('ambience', audioState.channels.ambience);
+      }
+
+      function unlockForGuest() {
+        ensureElements();
+        App.audioLocal.unlocked = true;
+
+        // Destrava ambos os elementos <audio> dentro do gesto de clique do usuário (inclui Safari/iOS)
+        ['music', 'ambience'].forEach((key) => {
+          const rt = runtime[key];
+          const ch = App.state && App.state.audio && App.state.audio.channels ? App.state.audio.channels[key] : null;
+          rt.currentSrc = '';
+          rt.currentPlayId = null;
+          rt.isPlaying = false;
+          if (!ch || !ch.src || !ch.playing) {
+            try {
+              rt.el.src = SILENT_WAV_DATA_URI;
+              rt.el.volume = 0;
+              const p = rt.el.play();
+              if (p && p.then) {
+                p.then(() => {
+                  try { rt.el.pause(); rt.el.removeAttribute('src'); rt.el.load(); } catch (_) {}
+                }).catch(() => {});
+              }
+            } catch (e) {}
+          }
+        });
+
+        if (App.state && App.state.audio) {
+          syncFromState(App.state.audio);
+        }
+        renderSoundBar();
+        showToast('Áudio Ativado!', 'Você agora ouvirá a trilha e ambiência da mesa sincronizadas.', 'hope', 3000);
+      }
+
+      function stopAndClearAll() {
+        ensureElements();
+        ['music', 'ambience'].forEach((key) => {
+          const rt = runtime[key];
+          cancelFade(rt);
+          rt.currentSrc = '';
+          rt.currentPlayId = null;
+          rt.isPlaying = false;
+          if (rt.el) {
+            try {
+              rt.el.pause();
+              rt.el.currentTime = 0;
+              rt.el.removeAttribute('src');
+              rt.el.load();
+            } catch (e) {}
+          }
+        });
+        App.audioLocal.unlocked = false;
+      }
+
+      return {
+        loadLocalPrefs,
+        saveLocalPrefs,
+        applyLocalVolumes,
+        syncFromState,
+        unlockForGuest,
+        stopAndClearAll,
+      };
+    })();
+
+    /* ---------- Compact Persistent Sound Bar (Host & Guest) ---------- */
+    function renderSoundBar() {
+      const container = document.getElementById('sound-bar-inner');
+      if (!container || App.audioLocal.isDraggingMaster) return;
+
+      const isHost = App.role === 'host';
+      const audio = App.state && App.state.audio ? App.state.audio : null;
+      const music = audio && audio.channels ? audio.channels.music : null;
+      const amb = audio && audio.channels ? audio.channels.ambience : null;
+      const masterPct = Math.round((App.audioLocal.masterVolume || 0) * 100);
+      const muted = !!App.audioLocal.muted;
+
+      if (isHost) {
+        const anyPlaying = (music && music.playing) || (amb && amb.playing);
+        const renderHostMiniCh = (key, icon, fallbackLabel, ch, accentBorder, accentText) => {
+          const hasTrack = !!(ch && ch.src);
+          const playing = !!(ch && ch.playing);
+          const label = hasTrack ? (ch.title || fallbackLabel) : 'Sem faixa';
+          return `
+            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-obsidian-900/90 border ${playing ? accentBorder : 'border-slate-800'} min-w-0 max-w-[240px]">
+              <button type="button" ${!hasTrack ? 'disabled' : ''} onclick="gmAudioToggleChannelPlay('${key}')" title="${playing ? 'Pausar' : 'Tocar'}"
+                class="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 transition ${!hasTrack ? 'bg-obsidian-950 text-slate-600 cursor-not-allowed' : playing ? 'bg-hope-500 text-obsidian-950' : 'bg-obsidian-800 hover:bg-obsidian-700 text-slate-200'}">
+                ${playing ? '⏸' : '▶'}
+              </button>
+              <button type="button" ${!hasTrack ? 'disabled' : ''} onclick="gmAudioStopChannel('${key}')" title="Parar (voltar ao início)"
+                class="w-6 h-6 rounded-lg flex items-center justify-center text-[10px] shrink-0 transition ${!hasTrack ? 'bg-obsidian-950 text-slate-600 cursor-not-allowed' : 'bg-obsidian-800 hover:bg-rose-900/60 text-slate-300 hover:text-rose-200'}">
+                ⏹
+              </button>
+              <div class="min-w-0 leading-tight">
+                <div class="flex items-center gap-1">
+                  <span class="w-1.5 h-1.5 rounded-full shrink-0 ${playing ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}"></span>
+                  <span class="text-[10px] font-bold uppercase tracking-wider ${accentText}">${icon} ${fallbackLabel}</span>
+                </div>
+                <div class="text-[11px] text-slate-200 truncate" title="${esc(label)}">${esc(label)}</div>
+              </div>
+            </div>
+          `;
+        };
+
+        container.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              ${renderHostMiniCh('music', '🎵', 'Música', music, 'border-hope-400/50', 'text-hope-300')}
+              ${renderHostMiniCh('ambience', '🌧️', 'Ambiência', amb, 'border-fear-400/50', 'text-fear-300')}
+              ${anyPlaying ? `
+                <button type="button" onclick="gmPauseAllAudio()" class="px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/40 text-[11px] font-bold text-rose-200 transition">
+                  ⏸ Pausar Tudo
+                </button>
+              ` : ''}
+            </div>
+
+            <!-- GM Personal Headphone Volume (Local only) -->
+            <div class="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-obsidian-900/90 border border-slate-800" title="Volume apenas do seu fone (não altera o volume dos jogadores)">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 hidden sm:inline">🎧 Seu Fone:</span>
+              <button type="button" onclick="toggleLocalAudioMute()" class="text-xs px-1.5 py-0.5 rounded bg-obsidian-800 hover:bg-obsidian-700 ${muted ? 'text-rose-400' : 'text-hope-300'} transition" title="${muted ? 'Desmutar seu fone' : 'Mutar seu fone'}">
+                ${muted ? '🔇' : '🔊'}
+              </button>
+              <input type="range" min="0" max="100" value="${masterPct}"
+                onpointerdown="App.audioLocal.isDraggingMaster = true"
+                onpointerup="App.audioLocal.isDraggingMaster = false; renderSoundBar()"
+                onpointercancel="App.audioLocal.isDraggingMaster = false; renderSoundBar()"
+                onchange="App.audioLocal.isDraggingMaster = false; renderSoundBar()"
+                oninput="onLocalMasterVolumeInput(this.value)"
+                class="w-20 sm:w-24 accent-hope-500 cursor-pointer" />
+              <span id="sb-local-vol-pct" class="font-mono text-[11px] font-bold text-slate-300 w-8 text-right">${muted ? '0%' : masterPct + '%'}</span>
+            </div>
+          </div>
+        `;
+      } else {
+        const unlocked = !!App.audioLocal.unlocked;
+        const renderGuestStatus = (icon, label, ch, dotColor, accentText) => {
+          const playing = !!(ch && ch.src && ch.playing);
+          const text = playing ? (ch.title || label) : 'Silêncio';
+          return `
+            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-obsidian-900/85 border ${playing ? 'border-slate-700' : 'border-slate-800/70'} min-w-0 max-w-[220px]">
+              <span class="w-1.5 h-1.5 rounded-full shrink-0 ${playing ? dotColor + ' animate-pulse' : 'bg-slate-600'}"></span>
+              <span class="text-[10px] font-bold uppercase tracking-wider ${accentText} shrink-0">${icon}</span>
+              <span class="text-xs ${playing ? 'text-slate-100 font-medium' : 'text-slate-500 italic'} truncate" title="${esc(text)}">${esc(text)}</span>
+            </div>
+          `;
+        };
+
+        container.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              ${!unlocked ? `
+                <button type="button" onclick="unlockGuestAudio()"
+                  class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-hope-600 to-amber-500 hover:from-hope-500 hover:to-amber-400 text-obsidian-950 font-extrabold text-xs tracking-wide shadow-lg hope-glow transition flex items-center gap-1.5">
+                  <span>🔊 Ativar Áudio da Mesa</span>
+                </button>
+              ` : `
+                <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[11px] font-bold">
+                  🔊 Áudio Ativo
+                </span>
+              `}
+              ${renderGuestStatus('🎵', 'Trilha da Cena', music, 'bg-hope-400', 'text-hope-300')}
+              ${renderGuestStatus('🌧️', 'Som Ambiente', amb, 'bg-fear-400', 'text-fear-300')}
+            </div>
+
+            <!-- Player Master Volume & Mute (Saved locally, multiplies GM mix) -->
+            <div class="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-obsidian-900/90 border border-slate-800" title="Volume geral pessoal (multiplica proporcionalmente a mixagem do Mestre)">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 hidden sm:inline">Master:</span>
+              <button type="button" onclick="toggleLocalAudioMute()" class="text-xs px-1.5 py-0.5 rounded bg-obsidian-800 hover:bg-obsidian-700 ${muted ? 'text-rose-400' : 'text-hope-300'} transition" title="${muted ? 'Desmutar' : 'Mutar áudio da mesa'}">
+                ${muted ? '🔇' : '🔊'}
+              </button>
+              <input type="range" min="0" max="100" value="${masterPct}"
+                onpointerdown="App.audioLocal.isDraggingMaster = true"
+                onpointerup="App.audioLocal.isDraggingMaster = false; renderSoundBar()"
+                onpointercancel="App.audioLocal.isDraggingMaster = false; renderSoundBar()"
+                onchange="App.audioLocal.isDraggingMaster = false; renderSoundBar()"
+                oninput="onLocalMasterVolumeInput(this.value)"
+                class="w-20 sm:w-24 accent-hope-500 cursor-pointer" />
+              <span id="sb-local-vol-pct" class="font-mono text-[11px] font-bold text-slate-300 w-8 text-right">${muted ? '0%' : masterPct + '%'}</span>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    /* ---------- GM Soundboard Tab (2 Independent Channels) ---------- */
+    function renderGMSoundboard() {
+      if (App.role !== 'host' || !App.state) return;
+      if (!App.state.audio) App.state.audio = createEmptyAudioState();
+
+      const main = document.getElementById('main-pane');
+      const audio = App.state.audio;
+
+      const renderChannelCard = (key, title, subtitle, icon, theme) => {
+        const ch = audio.channels[key];
+        const list = audio.playlists[key] || [];
+        const draft = App.soundDrafts[key] || { title: '', src: '' };
+        const volPct = Math.round((ch.volume || 0) * 100);
+        const hasTrack = !!ch.src;
+        const statusText = ch.playing ? 'Tocando' : (hasTrack && ch.playId ? 'Pausado' : hasTrack ? 'Parado (0:00)' : 'Vazio');
+        const statusCls = ch.playing
+          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+          : 'bg-obsidian-950 text-slate-400 border-slate-700';
+
+        const tracksHtml = list.length === 0
+          ? `<div class="p-6 text-center rounded-xl bg-obsidian-950/60 border border-dashed border-slate-700/80 text-xs text-slate-500">
+               Nenhuma faixa cadastrada.<br />Adicione um caminho relativo (<span class="font-mono text-slate-400">./audio/arquivo.mp3</span>) ou link direto MP3 abaixo.
+             </div>`
+          : `<div class="space-y-1.5 max-h-[300px] overflow-y-auto pr-1">
+              ${list.map(trk => {
+                const isSelected = ch.trackId === trk.id || (ch.src && ch.src === trk.src);
+                const isPlayingThis = isSelected && ch.playing;
+                return `
+                  <div class="flex items-center gap-2 p-2 rounded-xl border transition ${
+                    isPlayingThis
+                      ? theme.activeRow
+                      : isSelected
+                      ? 'bg-obsidian-900 border-slate-600/80'
+                      : 'bg-obsidian-950/75 border-slate-800 hover:border-slate-600/70'
+                  }">
+                    <button type="button" onclick="gmAudioSelectTrack('${key}', '${trk.id}')" class="flex-1 flex items-center gap-2.5 text-left min-w-0">
+                      <span class="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+                        isPlayingThis ? theme.playBadge : 'bg-obsidian-800 text-slate-300'
+                      }">
+                        ${isPlayingThis ? '⏸' : '▶'}
+                      </span>
+                      <div class="min-w-0 flex-1">
+                        <div class="text-xs font-bold ${isPlayingThis ? 'text-white' : 'text-slate-200'} truncate">${esc(trk.title)}</div>
+                        <div class="text-[10px] font-mono text-slate-500 truncate">${esc(trk.src)}</div>
+                      </div>
+                    </button>
+                    <button type="button" onclick="gmAudioRemoveTrack('${key}', '${trk.id}')" title="Remover da playlist"
+                      class="p-1.5 rounded-lg bg-obsidian-900 hover:bg-rose-900/60 text-xs text-slate-400 hover:text-rose-300 shrink-0 transition">
+                      🗑️
+                    </button>
+                  </div>
+                `;
+              }).join('')}
+            </div>`;
+
+        return `
+          <section class="glass-panel rounded-2xl p-4 sm:p-5 border ${theme.cardBorder} flex flex-col justify-between gap-4">
+            <div class="space-y-3.5">
+              <!-- Card Header -->
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="font-display text-base font-bold ${theme.titleColor} tracking-wide">${icon} ${title}</h3>
+                  <p class="text-[11px] text-slate-400">${subtitle}</p>
+                </div>
+                <span class="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${statusCls} shrink-0">${statusText}</span>
+              </div>
+
+              <!-- Active Deck & Transport Controls -->
+              <div class="p-3 rounded-xl bg-obsidian-950/80 border border-slate-800 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-[10px] uppercase tracking-wider text-slate-500 font-bold">Faixa Ativa</div>
+                    <div class="text-sm font-bold text-white truncate">${hasTrack ? esc(ch.title || 'Faixa Carregada') : 'Nenhuma faixa selecionada'}</div>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" ${!hasTrack ? 'disabled' : ''} onclick="gmAudioToggleChannelPlay('${key}')"
+                      class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${!hasTrack ? 'bg-obsidian-900 text-slate-600 cursor-not-allowed' : ch.playing ? theme.btnActive : theme.btnIdle}">
+                      ${ch.playing ? '⏸ Pause' : '▶ Play'}
+                    </button>
+                    <button type="button" ${!hasTrack ? 'disabled' : ''} onclick="gmAudioStopChannel('${key}')" title="Parar e voltar ao início (0:00)"
+                      class="px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${!hasTrack ? 'bg-obsidian-900 text-slate-600 cursor-not-allowed' : 'bg-obsidian-800 hover:bg-rose-900/60 text-slate-200 border border-slate-700'}">
+                      ⏹ Stop
+                    </button>
+                    <button type="button" onclick="gmAudioToggleLoop('${key}')" title="Alternar repetição contínua"
+                      class="px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${ch.loop ? theme.loopOn : 'bg-obsidian-900 border-slate-700 text-slate-400 hover:text-white'}">
+                      🔁 ${ch.loop ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Scene Mix Volume -->
+                <div class="space-y-1">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="text-slate-300 font-semibold">🎚️ Volume de Mixagem da Cena</span>
+                    <span id="sb-mix-pct-${key}" class="font-mono font-bold ${theme.titleColor}">${volPct}%</span>
+                  </div>
+                  <input type="range" min="0" max="100" value="${volPct}"
+                    oninput="gmAudioSetSceneVolume('${key}', this.value)"
+                    class="w-full ${theme.rangeAccent} cursor-pointer" />
+                </div>
+              </div>
+
+              <!-- Playlist -->
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>Playlist Local (Apenas Mestre)</span>
+                  <span>${list.length} faixa(s)</span>
+                </div>
+                ${tracksHtml}
+              </div>
+            </div>
+
+            <!-- Add Track Inline Form -->
+            <div class="pt-3 border-t border-slate-800/80 space-y-2">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">+ Cadastrar Nova Faixa MP3</div>
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input id="sb-title-${key}" type="text" value="${esc(draft.title)}" placeholder="Título da faixa"
+                  oninput="gmAudioDraftInput('${key}', 'title', this.value)"
+                  onkeydown="if(event.key==='Enter') gmAudioAddTrack('${key}')"
+                  class="dh-input sm:col-span-5 px-2.5 py-1.5 text-xs" />
+                <input id="sb-src-${key}" type="text" value="${esc(draft.src)}" placeholder="./audio/tema.mp3 ou https://..."
+                  oninput="gmAudioDraftInput('${key}', 'src', this.value)"
+                  onkeydown="if(event.key==='Enter') gmAudioAddTrack('${key}')"
+                  class="dh-input sm:col-span-5 px-2.5 py-1.5 text-xs font-mono" />
+                <button type="button" onclick="gmAudioAddTrack('${key}')"
+                  class="sm:col-span-2 px-3 py-1.5 rounded-lg text-xs font-bold transition ${theme.addBtn}">
+                  + Add
+                </button>
+              </div>
+            </div>
+          </section>
+        `;
+      };
+
+      main.innerHTML = `
+        <div id="soundboard-root" class="space-y-4">
+          <!-- Top GM Soundboard Controls -->
+          <div class="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 border border-hope-400/25">
+            <div>
+              <h2 class="font-display text-lg font-bold text-hope-300">🎵 Mesa de Som — 2 Canais Independentes</h2>
+              <p class="text-xs text-slate-400">
+                Suas playlists ficam salvas apenas no navegador do Mestre e no backup .json — somente a faixa ativa de cada canal é sincronizada.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <label class="inline-flex items-center gap-2 text-xs text-slate-200 bg-obsidian-950/80 px-3 py-1.5 rounded-xl border border-fear-500/35 cursor-pointer">
+                <input type="checkbox" ${audio.hideTrackNames !== false ? 'checked' : ''} onchange="gmToggleHideTrackNames(this.checked)" class="accent-fear-500" />
+                <span>🔒 Ocultar nomes das faixas para jogadores</span>
+              </label>
+              <button type="button" onclick="gmPauseAllAudio()"
+                class="px-3.5 py-1.5 rounded-xl bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/45 text-rose-200 text-xs font-bold transition">
+                ⏸ Pausar Tudo
+              </button>
+            </div>
+          </div>
+
+          <!-- Two Channels Side by Side -->
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            ${renderChannelCard('music', 'Canal 1 — Música Tema', 'Trilha principal da cena com troca suave (fade-in / fade-out).', '🎵', {
+              cardBorder: 'border-hope-400/30',
+              titleColor: 'text-hope-300',
+              activeRow: 'bg-amber-950/35 border-hope-400/60 hope-glow',
+              playBadge: 'bg-hope-500 text-obsidian-950',
+              btnActive: 'bg-hope-500 hover:bg-hope-400 text-obsidian-950',
+              btnIdle: 'bg-hope-500/20 hover:bg-hope-500/35 text-hope-200 border border-hope-400/40',
+              loopOn: 'bg-hope-500/20 border-hope-400/50 text-hope-300',
+              rangeAccent: 'accent-hope-500',
+              addBtn: 'bg-hope-500 hover:bg-hope-400 text-obsidian-950',
+            })}
+            ${renderChannelCard('ambience', 'Canal 2 — Ambiência', 'Camada sonora paralela (chuva, vento, taverna, fogueira) sem interromper a música.', '🌧️', {
+              cardBorder: 'border-fear-400/35',
+              titleColor: 'text-fear-300',
+              activeRow: 'bg-purple-950/40 border-fear-400/60 fear-glow',
+              playBadge: 'bg-fear-500 text-white',
+              btnActive: 'bg-fear-600 hover:bg-fear-500 text-white',
+              btnIdle: 'bg-fear-600/25 hover:bg-fear-600/40 text-fear-200 border border-fear-400/45',
+              loopOn: 'bg-fear-500/25 border-fear-400/50 text-fear-200',
+              rangeAccent: 'accent-fear-500',
+              addBtn: 'bg-fear-600 hover:bg-fear-500 text-white',
+            })}
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---------- Audio Event Handlers ---------- */
+    window.gmAudioDraftInput = function(chKey, field, val) {
+      if (!App.soundDrafts[chKey]) App.soundDrafts[chKey] = { title: '', src: '' };
+      App.soundDrafts[chKey][field] = val;
+    };
+
+    window.gmAudioAddTrack = function(chKey) {
+      if (App.role !== 'host' || !App.state) return;
+      if (!App.state.audio) App.state.audio = createEmptyAudioState();
+
+      const titleEl = document.getElementById(`sb-title-${chKey}`);
+      const srcEl = document.getElementById(`sb-src-${chKey}`);
+      const rawSrc = (srcEl ? srcEl.value : (App.soundDrafts[chKey] && App.soundDrafts[chKey].src) || '').trim();
+      let rawTitle = (titleEl ? titleEl.value : (App.soundDrafts[chKey] && App.soundDrafts[chKey].title) || '').trim();
+
+      if (!rawSrc) {
+        showToast('Caminho Obrigatório', 'Informe um caminho relativo (./audio/arquivo.mp3) ou link direto de MP3.', 'danger');
+        return;
+      }
+      if (!rawTitle) {
+        const fileName = rawSrc.split('/').pop().split('?')[0].replace(/\.[^.]+$/, '');
+        rawTitle = decodeURIComponent(fileName || 'Nova Faixa').replace(/[_-]+/g, ' ');
+      }
+
+      App.state.audio.playlists[chKey].push({
+        id: uid('trk'),
+        title: rawTitle.slice(0, 80),
+        src: rawSrc,
+      });
+      App.soundDrafts[chKey] = { title: '', src: '' };
+      saveHostStateLocal();
+      renderGMSoundboard();
+      showToast('Faixa Adicionada', `"${rawTitle}" salva na playlist local.`, chKey === 'music' ? 'hope' : 'fear', 2500);
+    };
+
+    window.gmAudioRemoveTrack = function(chKey, trackId) {
+      if (App.role !== 'host' || !App.state || !App.state.audio) return;
+      const list = App.state.audio.playlists[chKey] || [];
+      const trk = list.find(t => t.id === trackId);
+      App.state.audio.playlists[chKey] = list.filter(t => t.id !== trackId);
+
+      // Se a faixa removida estiver ativa no canal, limpa o canal
+      const ch = App.state.audio.channels[chKey];
+      if (trk && (ch.trackId === trk.id || ch.src === trk.src)) {
+        ch.trackId = null;
+        ch.src = '';
+        ch.title = '';
+        ch.playing = false;
+        ch.playId = null;
+        ch.startedAt = 0;
+        SoundEngine.syncFromState(App.state.audio);
+        broadcastStateToGuests();
+      } else {
+        saveHostStateLocal();
+      }
+      renderSoundBar();
+      renderGMSoundboard();
+    };
+
+    window.gmAudioSelectTrack = function(chKey, trackId) {
+      if (App.role !== 'host' || !App.state || !App.state.audio) return;
+      const trk = (App.state.audio.playlists[chKey] || []).find(t => t.id === trackId);
+      if (!trk) return;
+
+      const ch = App.state.audio.channels[chKey];
+      const isSame = ch.trackId === trk.id || ch.src === trk.src;
+
+      if (isSame && ch.playing) {
+        // Clicar na faixa tocando pausa
+        ch.playing = false;
+      } else if (isSame && !ch.playing) {
+        // Clicar na mesma faixa pausada/parada retoma ou reinicia
+        ch.playing = true;
+        if (!ch.playId) {
+          ch.playId = uid('play');
+          ch.startedAt = Date.now();
+        }
+      } else {
+        // Troca de faixa com fade-out / fade-in suave
+        ch.trackId = trk.id;
+        ch.src = trk.src;
+        ch.title = trk.title;
+        ch.playing = true;
+        ch.playId = uid('play');
+        ch.startedAt = Date.now();
+      }
+
+      SoundEngine.syncFromState(App.state.audio);
+      broadcastStateToGuests();
+      renderSoundBar();
+      if (App.activeTab === 'soundboard') renderGMSoundboard();
+    };
+
+    window.gmAudioToggleChannelPlay = function(chKey) {
+      if (App.role !== 'host' || !App.state || !App.state.audio) return;
+      const ch = App.state.audio.channels[chKey];
+      if (!ch || !ch.src) return;
+      ch.playing = !ch.playing;
+      if (ch.playing && !ch.playId) {
+        ch.playId = uid('play');
+        ch.startedAt = Date.now();
+      }
+      SoundEngine.syncFromState(App.state.audio);
+      broadcastStateToGuests();
+      renderSoundBar();
+      if (App.activeTab === 'soundboard') renderGMSoundboard();
+    };
+
+    window.gmAudioStopChannel = function(chKey) {
+      if (App.role !== 'host' || !App.state || !App.state.audio) return;
+      const ch = App.state.audio.channels[chKey];
+      if (!ch || !ch.src) return;
+      ch.playing = false;
+      ch.playId = null;
+      ch.startedAt = 0;
+      SoundEngine.syncFromState(App.state.audio);
+      broadcastStateToGuests();
+      renderSoundBar();
+      if (App.activeTab === 'soundboard') renderGMSoundboard();
+    };
+
+    window.gmAudioToggleLoop = function(chKey) {
+      if (App.role !== 'host' || !App.state || !App.state.audio) return;
+      const ch = App.state.audio.channels[chKey];
+      ch.loop = !ch.loop;
+      SoundEngine.syncFromState(App.state.audio);
+      broadcastStateToGuests();
+      if (App.activeTab === 'soundboard') renderGMSoundboard();
+    };
+
+    window.gmAudioSetSceneVolume = function(chKey, val0to100) {
+      if (App.role !== 'host' || !App.state || !App.state.audio) return;
+      const vol = Math.max(0, Math.min(1, (Number(val0to100) || 0) / 100));
+      App.state.audio.channels[chKey].volume = vol;
+      const pctEl = document.getElementById(`sb-mix-pct-${chKey}`);
+      if (pctEl) pctEl.textContent = `${Math.round(vol * 100)}%`;
+
+      SoundEngine.syncFromState(App.state.audio);
+      clearTimeout(audioMixBroadcastTimer);
+      audioMixBroadcastTimer = setTimeout(broadcastStateToGuests, 150);
+    };
+
+    window.gmPauseAllAudio = function() {
+      if (App.role !== 'host' || !App.state || !App.state.audio) return;
+      App.state.audio.channels.music.playing = false;
+      App.state.audio.channels.ambience.playing = false;
+      SoundEngine.syncFromState(App.state.audio);
+      broadcastStateToGuests();
+      renderSoundBar();
+      if (App.activeTab === 'soundboard') renderGMSoundboard();
+      showToast('Áudio Pausado', 'Música Tema e Ambiência pausadas para toda a mesa.', 'info', 2500);
+    };
+
+    window.gmToggleHideTrackNames = function(checked) {
+      if (App.role !== 'host' || !App.state || !App.state.audio) return;
+      App.state.audio.hideTrackNames = !!checked;
+      broadcastStateToGuests();
+      showToast(
+        checked ? 'Nomes Ocultos' : 'Nomes Visíveis',
+        checked ? 'Jogadores verão apenas "Trilha da Cena" e "Som Ambiente".' : 'Jogadores agora veem o título real da faixa ativa.',
+        'fear',
+        3000
+      );
+    };
+
+    window.onLocalMasterVolumeInput = function(val0to100) {
+      const vol = Math.max(0, Math.min(1, (Number(val0to100) || 0) / 100));
+      App.audioLocal.masterVolume = vol;
+      if (vol > 0 && App.audioLocal.muted) App.audioLocal.muted = false;
+      SoundEngine.saveLocalPrefs();
+      SoundEngine.applyLocalVolumes();
+      const pctEl = document.getElementById('sb-local-vol-pct');
+      if (pctEl) pctEl.textContent = `${Math.round(vol * 100)}%`;
+    };
+
+    window.toggleLocalAudioMute = function() {
+      App.audioLocal.muted = !App.audioLocal.muted;
+      SoundEngine.saveLocalPrefs();
+      SoundEngine.applyLocalVolumes();
+      renderSoundBar();
+    };
+
+    window.unlockGuestAudio = function() {
+      SoundEngine.unlockForGuest();
+    };
+
+    /* =====================================================================
 14. IMPORT / EXPORT .JSON (FULL TABLE, SINGLE SHEET, SINGLE THREAT)
        ===================================================================== */
     let pendingImportMode = null; // 'table_lobby' | 'table_live' | 'sheet' | 'threat'
@@ -4183,6 +5173,7 @@
               roomCode: code,
               settings: { ...createEmptyTableState(code).settings, ...(payload.settings || {}) },
               scene: { ...createEmptyTableState(code).scene, ...(payload.scene || {}) },
+              audio: sanitizeAudioState(payload.audio, true),
               sheets: Array.isArray(payload.sheets) ? payload.sheets.map(sanitizeImportedSheet) : [],
               threats: Array.isArray(payload.threats) ? payload.threats : [],
               rollLog: Array.isArray(payload.rollLog) ? payload.rollLog : [],
@@ -4197,6 +5188,9 @@
               App.activeSheetId = App.state.sheets[0] ? App.state.sheets[0].id : null;
               App.renderedSheetId = null;
               updateTopBarFear();
+              SoundEngine.stopAndClearAll();
+              SoundEngine.syncFromState(App.state.audio);
+              renderSoundBar();
               broadcastStateToGuests();
               renderCurrentTab();
               renderDiceDock();
@@ -4290,6 +5284,14 @@
         }
       });
     }
+
+    // Expor referências usadas por handlers inline no HTML
+    window.App = App;
+    window.closeModal = closeModal;
+    window.triggerJsonPicker = triggerJsonPicker;
+    window.renderDiceDock = renderDiceDock;
+    window.renderSheetView = renderSheetView;
+    window.renderSoundBar = renderSoundBar;
 
     initApp();
   })();
