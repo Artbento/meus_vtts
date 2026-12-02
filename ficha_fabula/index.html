@@ -1079,8 +1079,45 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
     }
 
     /* =========================================================================
-       2-CHANNEL INDEPENDENT MP3 AUDIO ENGINE + SOUNDBOARD TAB
-       ========================================================================= */
+    2-CHANNEL INDEPENDENT MP3 AUDIO ENGINE + SOUNDBOARD TAB
+    ============================================================================ */
+
+    function getServerNow() {
+      return Date.now() + (APP.serverTimeOffset || 0);
+    }
+
+    function syncElementToLiveTimestamp(channelKey, el, chState) {
+      if (!el || !chState || !chState.playing || !chState.startedAt) return;
+
+      const doSeek = () => {
+        if (!Number.isFinite(el.duration) || el.duration <= 1) return;
+        const elapsedSec = Math.max(0, (getServerNow() - Number(chState.startedAt)) / 1000);
+
+        if (chState.loop !== false) {
+          const targetTime = elapsedSec % el.duration;
+          if (Math.abs(el.currentTime - targetTime) > 1.5) {
+            try { el.currentTime = targetTime; } catch (_) {}
+          }
+        } else {
+          if (elapsedSec >= el.duration) {
+            // Faixa sem loop já terminou antes de o jogador entrar
+            clearChannelFade(channelKey);
+            el.pause();
+            el.volume = 0;
+            return;
+          }
+          if (Math.abs(el.currentTime - elapsedSec) > 1.5) {
+            try { el.currentTime = elapsedSec; } catch (_) {}
+          }
+        }
+      };
+
+      if (el.readyState >= 1) {
+        doSeek();
+      } else {
+        el.addEventListener('loadedmetadata', doSeek, { once: true });
+      }
+    }
 
     function getAudioElement(channelKey) {
       return document.getElementById(channelKey === 'music' ? 'audio-ch-music' : 'audio-ch-ambience');
@@ -1181,6 +1218,7 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
           el.currentTime = 0;
           if (chState.playing) {
             tryPlayAudioElement(channelKey, el, targetVol, true);
+            syncElementToLiveTimestamp(channelKey, el, chState);
           } else {
             el.pause();
             el.volume = targetVol;
@@ -1198,6 +1236,7 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
       } else if (prev.playing !== chState.playing) {
         if (chState.playing) {
           tryPlayAudioElement(channelKey, el, targetVol, true);
+          syncElementToLiveTimestamp(channelKey, el, chState);
         } else {
           fadeChannelVolume(channelKey, 0, 350, () => {
             el.pause();
@@ -1259,6 +1298,7 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
           if (!el.src || el.src === window.location.href) el.src = ch.src;
           el.loop = ch.loop !== false;
           tryPlayAudioElement(key, el, getTargetEffectiveVolume(ch.volume), true);
+          syncElementToLiveTimestamp(key, el, ch);
         } else {
           el.volume = 0;
           const p = el.play();
@@ -1573,15 +1613,23 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
       const tr = sb.playlists[channelKey].find(t => t.id === trackId);
       if (!tr) return;
       const ch = sb.channels[channelKey];
+      const el = getAudioElement(channelKey);
 
       if (ch.src === tr.src && ch.title === tr.title) {
-        ch.playing = !ch.playing;
+        if (ch.playing) {
+          ch.pausedAt = el ? el.currentTime : 0;
+          ch.playing = false;
+        } else {
+          ch.playing = true;
+          ch.startedAt = getServerNow() - ((ch.pausedAt || 0) * 1000);
+        }
       } else {
         ch.src = tr.src;
         ch.title = tr.title;
         ch.playing = true;
+        ch.pausedAt = 0;
         ch.playId = (ch.playId || 0) + 1;
-        ch.startedAt = Date.now();
+        ch.startedAt = getServerNow();
       }
       publishPublicState();
       renderGmSoundboardTab();
@@ -1590,8 +1638,15 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
     function gmToggleChannelPlay(channelKey) {
       const ch = APP.gmMasterState?.soundboard?.channels?.[channelKey];
       if (!ch || !ch.src) return;
-      ch.playing = !ch.playing;
-      if (ch.playing && !ch.startedAt) ch.startedAt = Date.now();
+      const el = getAudioElement(channelKey);
+
+      if (ch.playing) {
+        ch.pausedAt = el ? el.currentTime : 0;
+        ch.playing = false;
+      } else {
+        ch.playing = true;
+        ch.startedAt = getServerNow() - ((ch.pausedAt || 0) * 1000);
+      }
       publishPublicState();
       if (APP.activeTab === 'gm-sound') renderGmSoundboardTab();
     }
@@ -1600,6 +1655,7 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
       const ch = APP.gmMasterState?.soundboard?.channels?.[channelKey];
       if (!ch || !ch.src) return;
       ch.playing = false;
+      ch.pausedAt = 0;
       ch.playId = (ch.playId || 0) + 1;
       ch.startedAt = 0;
       const el = getAudioElement(channelKey);
@@ -1611,8 +1667,13 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
     function gmPauseAllAudio() {
       const sb = APP.gmMasterState?.soundboard;
       if (!sb) return;
-      sb.channels.music.playing = false;
-      sb.channels.ambience.playing = false;
+      ['music', 'ambience'].forEach(key => {
+        const el = getAudioElement(key);
+        if (sb.channels[key].playing && el) {
+          sb.channels[key].pausedAt = el.currentTime;
+        }
+        sb.channels[key].playing = false;
+      });
       publishPublicState();
       if (APP.activeTab === 'gm-sound') renderGmSoundboardTab();
       showToast('Todos os canais pausados.', 'info', 2000);
@@ -1799,6 +1860,12 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
           else setConnectionStatus('connecting', 'Reconectando...');
         });
         APP.listeners.push(() => connRef.off('value', connCb));
+
+        const offsetRef = APP.fbDb.ref('.info/serverTimeOffset');
+        const offsetCb = offsetRef.on('value', snap => {
+          APP.serverTimeOffset = Number(snap.val() || 0);
+        });
+        APP.listeners.push(() => offsetRef.off('value', offsetCb));
 
         setupFirebaseTransportHandlers(safeRoom);
         return true;
