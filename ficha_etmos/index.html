@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ETMOS — Santuário Virtual (P2P)</title>
+  <title>Hub de Mesa — ETMOS</title>
 
   <!-- Google Fonts (Estética Oriental: Mincho + Serifa Editorial) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -179,6 +179,31 @@
       border: 2px solid #f3e9d8;
       box-shadow: 0 0 10px rgba(201, 59, 43, 0.65);
       cursor: pointer;
+    }
+
+    /* Sliders de Volume da Mesa de Som (Cinábrio & Jade) */
+    input[type="range"].audio-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(179, 167, 150, 0.25);
+      cursor: pointer;
+    }
+    input[type="range"].audio-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: #c93b2b;
+      border: 2px solid #f3e9d8;
+      box-shadow: 0 0 8px rgba(201, 59, 43, 0.55);
+      cursor: pointer;
+    }
+    input[type="range"].audio-slider-jade::-webkit-slider-thumb {
+      background: #339178;
+      box-shadow: 0 0 8px rgba(51, 145, 120, 0.55);
     }
 
     /* Custom Scrollbar (Nanquim e Cinábrio) */
@@ -388,7 +413,7 @@
       <!-- Mystical Header -->
       <div class="text-center space-y-2">
         <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-gold-500/10 border border-gold-400/30 text-gold-300 text-xs font-mono tracking-widest uppercase">
-          <span>✦</span> Portal do Meio · Sincronização P2P <span>✦</span>
+          <span>✦</span> Portal do Meio · Sincronização em tempo real (Firebase) <span>✦</span>
         </div>
         <h1 class="font-display text-4xl sm:text-5xl font-extrabold tracking-widest text-transparent bg-clip-text bg-gradient-to-r from-gold-300 via-amber-100 to-mystic-400 drop-shadow">
           ETMOS
@@ -535,6 +560,8 @@
 
       <!-- Navigation Tabs -->
       <nav id="nav-tabs" class="max-w-[1600px] mx-auto px-3 sm:px-5 flex items-center gap-1 overflow-x-auto border-t border-purple-500/10"></nav>
+      <!-- Barra Compacta da Mesa de Som (oculta na impressão) -->
+      <div id="audio-bar" class="no-print border-t border-gold-400/15 bg-void-900/95"></div>
     </header>
 
     <!-- Main Dynamic Workspace -->
@@ -543,6 +570,10 @@
 
   <!-- Hidden file input for JSON imports -->
   <input id="json-file-input" type="file" accept=".json,application/json" class="hidden" />
+
+  <!-- Canais Nativos HTML5 de Áudio (Independentes) -->
+  <audio id="audio-ch-music" preload="auto"></audio>
+  <audio id="audio-ch-ambient" preload="auto"></audio>
 
   <script>
     /* =========================================================================
@@ -823,6 +854,48 @@
       };
     }
 
+    function createDefaultAudioChannel(defaultVol = 0.65) {
+      return {
+        activeTrackId: null,
+        src: '',
+        title: '',
+        playing: false,
+        loop: true,
+        volume: defaultVol,
+        playId: 0,
+        startedAt: 0
+      };
+    }
+
+    function createDefaultAudioState() {
+      return {
+        hideTrackNames: true, // Marcado por padrão (segurança anti-spoiler)
+        playlists: {
+          music: [],   // Apenas no navegador do Mestre (nunca enviado aos jogadores)
+          ambient: []  // Apenas no navegador do Mestre (nunca enviado aos jogadores)
+        },
+        channels: {
+          music: createDefaultAudioChannel(0.65),
+          ambient: createDefaultAudioChannel(0.45)
+        }
+      };
+    }
+
+    function ensureAudioState(st) {
+      if (!st) return;
+      if (!st.audio || typeof st.audio !== 'object') {
+        st.audio = createDefaultAudioState();
+        return;
+      }
+      if (typeof st.audio.hideTrackNames !== 'boolean') st.audio.hideTrackNames = true;
+      if (!st.audio.playlists) st.audio.playlists = { music: [], ambient: [] };
+      if (!Array.isArray(st.audio.playlists.music)) st.audio.playlists.music = [];
+      if (!Array.isArray(st.audio.playlists.ambient)) st.audio.playlists.ambient = [];
+      if (!st.audio.channels) st.audio.channels = {};
+      st.audio.channels.music = { ...createDefaultAudioChannel(0.65), ...(st.audio.channels.music || {}) };
+      st.audio.channels.ambient = { ...createDefaultAudioChannel(0.45), ...(st.audio.channels.ambient || {}) };
+    }
+    
     function createEmptyTableState(roomCode) {
       return {
         version: 1,
@@ -843,7 +916,8 @@
         characters: [],
         threats: [],
         rolls: [],
-        gmNotes: ''
+        gmNotes: '',
+        audio: createDefaultAudioState()
       };
     }
 
@@ -991,6 +1065,28 @@
       // 4. Rolls: Strip secret GM rolls
       const safeRolls = (fullState.rolls || []).filter(r => !r.isSecret);
 
+      // 5. Audio: NUNCA envia playlists; envia apenas estado da faixa ativa de cada canal
+      const hideTrackNames = fullState.audio?.hideTrackNames !== false;
+      const filterAudioChannel = (ch, fallbackTitle) => {
+        const hasSrc = Boolean(ch && ch.src);
+        return {
+          src: hasSrc ? String(ch.src) : '',
+          title: hasSrc ? (hideTrackNames ? fallbackTitle : (ch.title || fallbackTitle)) : '',
+          playing: Boolean(hasSrc && ch.playing),
+          loop: ch?.loop !== false,
+          volume: clamp(ch?.volume ?? 0.6, 0, 1),
+          playId: Number(ch?.playId) || 0,
+          startedAt: Number(ch?.startedAt) || 0
+        };
+      };
+      const safeAudio = {
+        hideTrackNames,
+        channels: {
+          music: filterAudioChannel(fullState.audio?.channels?.music, 'Trilha da Cena'),
+          ambient: filterAudioChannel(fullState.audio?.channels?.ambient, 'Som Ambiente')
+        }
+      };
+
       // Notice: fullState.gmNotes is NEVER included!
       return {
         version: fullState.version,
@@ -1010,7 +1106,8 @@
         },
         characters: safeCharacters,
         threats: safeThreats,
-        rolls: safeRolls
+        rolls: safeRolls,
+        audio: safeAudio
       };
     }
 
@@ -1596,6 +1693,10 @@
         APP.state = createEmptyTableState(code);
       }
 
+      ensureAudioState(APP.state);
+      APP.state.audio.channels.music.playing = false;
+      APP.state.audio.channels.ambient.playing = false;
+      AUDIO_RT.unlocked = true;
       enterAppShell();
       initHostNetwork(code);
       scheduleHostSave();
@@ -1620,6 +1721,7 @@
       APP.activeTab = 'player-sheet';
       APP.state = null;
 
+      AUDIO_RT.unlocked = false;
       enterAppShell();
       initGuestNetwork(code, name);
     }
@@ -1647,6 +1749,7 @@
         ? 'Sua mesa está salva localmente neste navegador. Os jogadores conectados serão desconectados.'
         : 'Você retornará ao lobby inicial.', () => {
         if (APP.role === 'guest') sendToHost('BYE', {});
+        stopAndClearAllAudio();
         cleanupNetwork();
         APP.role = null;
         APP.state = null;
@@ -1670,6 +1773,7 @@
           { id: 'gm-players', label: '👥 Painel dos Jogadores' },
           { id: 'gm-threats', label: '🛡️ Ameaças & NPCs (Escudo)' },
           { id: 'gm-scene', label: '🌌 Cena Atual & Histórico' },
+          { id: 'gm-sound', label: '🎵 Mesa de Som' },
           ...(APP.editingCharId ? [{ id: 'gm-sheet', label: '📜 Ficha Selecionada' }] : [])
         ];
       } else {
@@ -2108,6 +2212,8 @@
     function refreshUI(opts = {}) {
       if (!APP.role) return;
       renderNavTabs();
+      renderAudioBar();
+      syncAudioFromState();
 
       if (opts.onlyFeedAndCards) {
         const feedEl = document.getElementById('live-roll-feed');
@@ -2153,6 +2259,7 @@
       if (APP.role === 'host') {
         if (APP.activeTab === 'gm-players') ws.innerHTML = renderGMPlayersTab();
         else if (APP.activeTab === 'gm-threats') ws.innerHTML = renderGMThreatsTab();
+        else if (APP.activeTab === 'gm-sound') ws.innerHTML = renderGMSoundTab();
         else if (APP.activeTab === 'gm-scene') ws.innerHTML = renderGMSceneTab();
         else if (APP.activeTab === 'gm-sheet') {
           const ch = APP.state.characters.find(c => c.id === APP.editingCharId);
@@ -2962,7 +3069,7 @@
 
           <!-- Right: Live Roll Feed -->
           <div class="lg:col-span-5">
-            <div class="arcane-panel rounded-2xl p-4 flex flex-col h-[78vh] sticky top-28">
+            <div class="arcane-panel rounded-2xl p-4 flex flex-col h-[78vh] sticky top-40">
               <div class="flex items-center justify-between pb-3 border-b border-gold-400/20">
                 <h3 class="font-display text-base font-bold text-gold-300">🎲 Histórico de Rolagens ao Vivo</h3>
                 <button onclick="gmClearRolls()" class="text-[11px] text-purple-400 hover:text-rose-300">Limpar</button>
@@ -3248,7 +3355,7 @@
 
           <!-- Right: Live Roll Feed -->
           <div class="lg:col-span-5">
-            <div class="arcane-panel rounded-2xl p-4 flex flex-col h-[76vh] sticky top-28">
+            <div class="arcane-panel rounded-2xl p-4 flex flex-col h-[76vh] sticky top-40">
               <div class="pb-3 border-b border-gold-400/20">
                 <h3 class="font-display text-base font-bold text-gold-300">🎲 Histórico de Rolagens da Mesa</h3>
               </div>
@@ -4343,6 +4450,9 @@
             updatedAt: Date.now()
           };
           delete APP.state._etmosType;
+          ensureAudioState(APP.state);
+          APP.state.audio.channels.music.playing = false;
+          APP.state.audio.channels.ambient.playing = false;
           broadcastFilteredState();
           refreshUI();
           showToast('Mesa Importada', 'Todos os dados foram carregados com sucesso.', 'success');
@@ -4404,6 +4514,736 @@
         refreshUI();
         showToast('Ficha Carregada', `Dados de "${ch.name}" importados.`, 'success');
       }
+    }
+
+    /* =========================================================================
+     * 18B. MESA DE SOM MP3 — 2 CANAIS INDEPENDENTES (MÚSICA TEMA + AMBIÊNCIA)
+     * ========================================================================= */
+    const AUDIO_RT = {
+      unlocked: false,
+      masterVolume: clamp(localStorage.getItem('etmos_audio_master_vol') ?? 0.8, 0, 1),
+      muted: localStorage.getItem('etmos_audio_muted') === 'true',
+      mixSyncTimer: null,
+      channels: {
+        music: { elId: 'audio-ch-music', currentSrc: '', currentPlayId: -1, lastSig: '', fadeToken: 0, fadeRaf: null },
+        ambient: { elId: 'audio-ch-ambient', currentSrc: '', currentPlayId: -1, lastSig: '', fadeToken: 0, fadeRaf: null }
+      }
+    };
+
+    function getAudioElement(chKey) {
+      return document.getElementById(AUDIO_RT.channels[chKey]?.elId);
+    }
+
+    function getEffectiveVolume(sceneVolume) {
+      if (AUDIO_RT.muted) return 0;
+      return clamp((Number(sceneVolume) || 0) * AUDIO_RT.masterVolume, 0, 1);
+    }
+
+    function fadeAudioVolume(chKey, el, targetVol, durationMs, token, onDone) {
+      const rt = AUDIO_RT.channels[chKey];
+      if (!rt || !el) return;
+      if (rt.fadeRaf) {
+        cancelAnimationFrame(rt.fadeRaf);
+        rt.fadeRaf = null;
+      }
+      const startVol = clamp(el.volume, 0, 1);
+      const endVol = clamp(targetVol, 0, 1);
+      if (durationMs <= 0 || Math.abs(endVol - startVol) < 0.005) {
+        el.volume = endVol;
+        if (onDone) onDone();
+        return;
+      }
+      const startTime = performance.now();
+      const step = (now) => {
+        if (token !== rt.fadeToken) return;
+        const progress = Math.min(1, (now - startTime) / durationMs);
+        el.volume = clamp(startVol + (endVol - startVol) * progress, 0, 1);
+        if (progress < 1) {
+          rt.fadeRaf = requestAnimationFrame(step);
+        } else {
+          rt.fadeRaf = null;
+          if (onDone) onDone();
+        }
+      };
+      rt.fadeRaf = requestAnimationFrame(step);
+    }
+
+    function stopAndClearAllAudio() {
+      clearTimeout(AUDIO_RT.mixSyncTimer);
+      ['music', 'ambient'].forEach(chKey => {
+        const rt = AUDIO_RT.channels[chKey];
+        const el = getAudioElement(chKey);
+        rt.fadeToken++;
+        if (rt.fadeRaf) {
+          cancelAnimationFrame(rt.fadeRaf);
+          rt.fadeRaf = null;
+        }
+        rt.currentSrc = '';
+        rt.currentPlayId = -1;
+        rt.lastSig = '';
+        if (el) {
+          try {
+            el.pause();
+            el.currentTime = 0;
+            el.removeAttribute('src');
+            el.load();
+          } catch (e) {}
+        }
+      });
+      AUDIO_RT.unlocked = false;
+      const bar = document.getElementById('audio-bar');
+      if (bar) bar.innerHTML = '';
+    }
+
+    function applyAudioChannelState(chKey, chState, forceStart = false) {
+      const rt = AUDIO_RT.channels[chKey];
+      const el = getAudioElement(chKey);
+      if (!rt || !el || !chState) return;
+
+      const desiredSrc = chState.src || '';
+      const desiredPlaying = Boolean(chState.playing && desiredSrc);
+      const desiredLoop = chState.loop !== false;
+      const desiredPlayId = Number(chState.playId) || 0;
+      const targetVol = getEffectiveVolume(chState.volume);
+      const isMusic = chKey === 'music';
+
+      // Evita interromper fades ou reprocessar estado idêntico a cada refreshUI()
+      const sig = `${desiredSrc}|${desiredPlaying}|${desiredLoop}|${desiredPlayId}|${targetVol.toFixed(3)}|${AUDIO_RT.unlocked}`;
+      if (!forceStart && sig === rt.lastSig) return;
+      rt.lastSig = sig;
+
+      el.loop = desiredLoop;
+
+      // Quando uma faixa sem loop termina naturalmente, o Mestre atualiza e sincroniza o estado
+      el.onended = () => {
+        if (APP.role === 'host' && APP.state?.audio?.channels?.[chKey]) {
+          const ch = APP.state.audio.channels[chKey];
+          ch.playing = false;
+          ch.playId = (Number(ch.playId) || 0) + 1;
+          ch.startedAt = 0;
+          rt.lastSig = '';
+          broadcastFilteredState();
+          refreshUI({ preserveFocus: true });
+        }
+      };
+
+      // Jogador ainda não liberou o autoplay com 1 clique
+      if (APP.role === 'guest' && !AUDIO_RT.unlocked && !forceStart) {
+        if (!desiredPlaying && !el.paused) {
+          el.pause();
+        }
+        return;
+      }
+
+      // Caso 1: Parado ou Pausado
+      if (!desiredPlaying) {
+        const shouldReset = !desiredSrc || desiredPlayId !== rt.currentPlayId;
+        rt.currentPlayId = desiredPlayId;
+        if (!el.paused) {
+          const token = ++rt.fadeToken;
+          fadeAudioVolume(chKey, el, 0, 320, token, () => {
+            if (token !== rt.fadeToken) return;
+            el.pause();
+            if (shouldReset) {
+              try { el.currentTime = 0; } catch (e) {}
+            }
+            if (!desiredSrc) {
+              rt.currentSrc = '';
+              el.removeAttribute('src');
+              el.load();
+            }
+          });
+        } else {
+          if (shouldReset) {
+            try { el.currentTime = 0; } catch (e) {}
+          }
+          if (!desiredSrc && rt.currentSrc) {
+            rt.currentSrc = '';
+            el.removeAttribute('src');
+            el.load();
+          }
+        }
+        return;
+      }
+
+      // Caso 2: Tocando — Troca de faixa ou Reinício (Stop -> Play) com fade suave
+      const trackChanged = desiredSrc !== rt.currentSrc || desiredPlayId !== rt.currentPlayId;
+
+      if (trackChanged) {
+        const token = ++rt.fadeToken;
+        const startNewTrack = () => {
+          if (token !== rt.fadeToken) return;
+          rt.currentSrc = desiredSrc;
+          rt.currentPlayId = desiredPlayId;
+          el.src = desiredSrc;
+          el.loop = desiredLoop;
+          el.volume = 0;
+
+          const syncOffsetIfLate = () => {
+            if (token !== rt.fadeToken || !chState.startedAt) return;
+            const elapsedSec = (Date.now() - chState.startedAt) / 1000;
+            if (elapsedSec > 1.5 && Number.isFinite(el.duration) && el.duration > 1) {
+              try {
+                el.currentTime = desiredLoop
+                  ? (elapsedSec % el.duration)
+                  : Math.min(elapsedSec, Math.max(0, el.duration - 0.5));
+              } catch (e) {}
+            }
+          };
+
+          el.onloadedmetadata = syncOffsetIfLate;
+          el.onerror = () => {
+            if (token !== rt.fadeToken) return;
+            rt.lastSig = '';
+            showToast('Erro ao Carregar MP3', `Não foi possível abrir "${desiredSrc}". Confira o caminho ou link direto.`, 'warn');
+          };
+
+          const playPromise = el.play();
+          if (playPromise && typeof playPromise.then === 'function') {
+            playPromise
+              .then(() => {
+                if (token !== rt.fadeToken) return;
+                fadeAudioVolume(chKey, el, targetVol, isMusic ? 750 : 500, token);
+              })
+              .catch((err) => {
+                if (token !== rt.fadeToken) return;
+                if (err && err.name === 'NotAllowedError') {
+                  AUDIO_RT.unlocked = false;
+                  rt.currentSrc = '';
+                  rt.lastSig = '';
+                  renderAudioBar();
+                  showToast('Áudio Bloqueado pelo Navegador', 'Clique em "Ativar Áudio da Mesa" na barra superior.', 'warn');
+                }
+              });
+          } else {
+            fadeAudioVolume(chKey, el, targetVol, isMusic ? 750 : 500, token);
+          }
+        };
+
+        if (!el.paused && el.volume > 0.01) {
+          fadeAudioVolume(chKey, el, 0, isMusic ? 450 : 300, token, () => {
+            el.pause();
+            startNewTrack();
+          });
+        } else {
+          startNewTrack();
+        }
+        return;
+      }
+
+      // Caso 3: Mesma faixa estava pausada (e não encerrada sem loop) — Retoma com fade-in
+      if (el.paused && !el.ended) {
+        const token = ++rt.fadeToken;
+        el.volume = 0;
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (token !== rt.fadeToken) return;
+            fadeAudioVolume(chKey, el, targetVol, 350, token);
+          }).catch((err) => {
+            if (err && err.name === 'NotAllowedError') {
+              AUDIO_RT.unlocked = false;
+              rt.lastSig = '';
+              renderAudioBar();
+            }
+          });
+        } else {
+          fadeAudioVolume(chKey, el, targetVol, 350, token);
+        }
+        return;
+      }
+
+      // Caso 4: Já tocando — ajusta apenas o volume proporcional
+      const token = ++rt.fadeToken;
+      fadeAudioVolume(chKey, el, targetVol, 120, token);
+    }
+
+    // WAV mudo mínimo para destravar ambos os <audio> no gesto de clique (iOS/Android)
+    const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+    function unlockGuestAudio() {
+      AUDIO_RT.unlocked = true;
+      ['music', 'ambient'].forEach(chKey => {
+        const el = getAudioElement(chKey);
+        const rt = AUDIO_RT.channels[chKey];
+        const st = APP.state?.audio?.channels?.[chKey];
+        if (el && (!st || !st.playing)) {
+          try {
+            el.src = SILENT_WAV_DATA_URI;
+            el.volume = 0;
+            const p = el.play();
+            if (p && typeof p.then === 'function') {
+              p.then(() => {
+                el.pause();
+                el.removeAttribute('src');
+                el.load();
+                rt.currentSrc = '';
+                rt.lastSig = '';
+              }).catch(() => {});
+            }
+          } catch (e) {}
+        } else if (rt) {
+          rt.lastSig = '';
+        }
+      });
+      renderAudioBar();
+      syncAudioFromState(true);
+      showToast('Áudio da Mesa Ativado', 'Os canais de Música Tema e Ambiência estão sincronizados.', 'success');
+    }
+
+    function syncAudioFromState(forceStart = false) {
+      if (!APP.state || !APP.state.audio || !APP.state.audio.channels) return;
+      applyAudioChannelState('music', APP.state.audio.channels.music, forceStart);
+      applyAudioChannelState('ambient', APP.state.audio.channels.ambient, forceStart);
+    }
+
+    function setLocalMasterVolume(pctVal) {
+      const vol = clamp(Number(pctVal) / 100, 0, 1);
+      AUDIO_RT.masterVolume = vol;
+      if (vol > 0 && AUDIO_RT.muted) {
+        AUDIO_RT.muted = false;
+        localStorage.setItem('etmos_audio_muted', 'false');
+      }
+      localStorage.setItem('etmos_audio_master_vol', String(vol));
+      const lbl = document.getElementById('audio-master-pct');
+      if (lbl) lbl.textContent = `${Math.round(vol * 100)}%`;
+      const muteBtn = document.getElementById('audio-master-mute-btn');
+      if (muteBtn) muteBtn.textContent = AUDIO_RT.muted ? '🔇' : '🔊';
+      syncAudioFromState();
+    }
+
+    function toggleLocalMasterMute() {
+      AUDIO_RT.muted = !AUDIO_RT.muted;
+      localStorage.setItem('etmos_audio_muted', String(AUDIO_RT.muted));
+      renderAudioBar();
+      syncAudioFromState();
+    }
+
+    // ---- CONTROLES DO MESTRE (MIXAGEM DA CENA & PLAYLISTS) ----
+    function gmAudioAddTrack(chKey) {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      const titleEl = document.getElementById(`snd-add-title-${chKey}`);
+      const srcEl = document.getElementById(`snd-add-src-${chKey}`);
+      const title = (titleEl?.value || '').trim();
+      const src = (srcEl?.value || '').trim();
+      if (!src) {
+        showToast('Caminho Obrigatório', 'Informe um caminho relativo (./audio/arquivo.mp3) ou link direto de MP3.', 'warn');
+        return;
+      }
+      const cleanTitle = title || src.split('/').pop().replace(/\.mp3$/i, '') || 'Faixa Sem Título';
+      APP.state.audio.playlists[chKey].push({
+        id: uid('trk'),
+        title: cleanTitle.slice(0, 60),
+        src
+      });
+      if (titleEl) titleEl.value = '';
+      if (srcEl) srcEl.value = '';
+      scheduleHostSave();
+      refreshUI();
+      showToast('Faixa Adicionada', `"${cleanTitle}" salva na playlist.`, 'success');
+    }
+
+    function gmAudioDeleteTrack(chKey, trackId) {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      const list = APP.state.audio.playlists[chKey];
+      const ch = APP.state.audio.channels[chKey];
+      APP.state.audio.playlists[chKey] = list.filter(t => t.id !== trackId);
+      if (ch.activeTrackId === trackId) {
+        ch.activeTrackId = null;
+        ch.src = '';
+        ch.title = '';
+        ch.playing = false;
+        ch.playId = (Number(ch.playId) || 0) + 1;
+        ch.startedAt = 0;
+        broadcastFilteredState();
+      } else {
+        scheduleHostSave();
+      }
+      refreshUI();
+    }
+
+    function gmAudioSelectTrack(chKey, trackId) {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      AUDIO_RT.unlocked = true;
+      const track = APP.state.audio.playlists[chKey].find(t => t.id === trackId);
+      if (!track) return;
+      const ch = APP.state.audio.channels[chKey];
+
+      if (ch.activeTrackId === track.id && ch.src === track.src) {
+        // Clicar na faixa já ativa alterna Play / Pause
+        ch.playing = !ch.playing;
+        if (ch.playing) ch.startedAt = Date.now();
+      } else {
+        // Troca de faixa com fade-out / fade-in suave
+        ch.activeTrackId = track.id;
+        ch.src = track.src;
+        ch.title = track.title;
+        ch.playing = true;
+        ch.playId = (Number(ch.playId) || 0) + 1;
+        ch.startedAt = Date.now();
+      }
+      broadcastFilteredState();
+      refreshUI();
+    }
+
+    function gmAudioTogglePlay(chKey) {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      AUDIO_RT.unlocked = true;
+      const ch = APP.state.audio.channels[chKey];
+      if (!ch.src) {
+        const first = APP.state.audio.playlists[chKey][0];
+        if (!first) {
+          showToast('Playlist Vazia', `Adicione uma faixa MP3 em ${chKey === 'music' ? 'Música Tema' : 'Ambiência'} primeiro.`, 'warn');
+          return;
+        }
+        gmAudioSelectTrack(chKey, first.id);
+        return;
+      }
+      ch.playing = !ch.playing;
+      if (ch.playing) ch.startedAt = Date.now();
+      broadcastFilteredState();
+      refreshUI({ preserveFocus: true });
+    }
+
+    function gmAudioStop(chKey) {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      const ch = APP.state.audio.channels[chKey];
+      ch.playing = false;
+      ch.playId = (Number(ch.playId) || 0) + 1;
+      ch.startedAt = 0;
+      broadcastFilteredState();
+      refreshUI({ preserveFocus: true });
+    }
+
+    function gmAudioPauseAll() {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      APP.state.audio.channels.music.playing = false;
+      APP.state.audio.channels.ambient.playing = false;
+      broadcastFilteredState();
+      refreshUI({ preserveFocus: true });
+      showToast('Mesa de Som Pausada', 'Música Tema e Ambiência pausadas para toda a mesa.', 'info');
+    }
+
+    function gmAudioToggleLoop(chKey) {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      const ch = APP.state.audio.channels[chKey];
+      ch.loop = !ch.loop;
+      broadcastFilteredState();
+      refreshUI();
+    }
+
+    function gmAudioSetMixVolume(chKey, pctVal) {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      const vol = clamp(Number(pctVal) / 100, 0, 1);
+      APP.state.audio.channels[chKey].volume = vol;
+      const lbl = document.querySelector(`[data-mix-label="${chKey}"]`);
+      if (lbl) lbl.textContent = `${Math.round(vol * 100)}%`;
+      syncAudioFromState();
+      clearTimeout(AUDIO_RT.mixSyncTimer);
+      AUDIO_RT.mixSyncTimer = setTimeout(() => {
+        broadcastFilteredState();
+      }, 220);
+    }
+
+    function gmAudioToggleHideNames(checked) {
+      if (APP.role !== 'host') return;
+      ensureAudioState(APP.state);
+      APP.state.audio.hideTrackNames = Boolean(checked);
+      broadcastFilteredState();
+      showToast(
+        checked ? 'Nomes Ocultados (Anti-Spoiler)' : 'Nomes Visíveis aos Jogadores',
+        checked ? 'Jogadores verão apenas "Trilha da Cena" e "Som Ambiente".' : 'Jogadores verão o título da faixa ativa.',
+        'info'
+      );
+    }
+
+    // ---- BARRA COMPACTA FIXA (#audio-bar) ----
+    function renderAudioBar() {
+      const bar = document.getElementById('audio-bar');
+      if (!bar || !APP.role) return;
+      if (document.activeElement && bar.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') {
+        return;
+      }
+
+      const audio = APP.state?.audio;
+      const chMusic = audio?.channels?.music || createDefaultAudioChannel(0.65);
+      const chAmb = audio?.channels?.ambient || createDefaultAudioChannel(0.45);
+      const masterPct = Math.round(AUDIO_RT.masterVolume * 100);
+      const anyPlaying = Boolean(chMusic.playing || chAmb.playing);
+
+      if (APP.role === 'host') {
+        bar.innerHTML = `
+          <div class="max-w-[1600px] mx-auto px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <!-- Atalhos rápidos dos 2 canais -->
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-void-950/75 border ${chMusic.playing ? 'border-mystic-400/60 text-gold-300' : 'border-purple-500/20 text-purple-300'}">
+                <button type="button" onclick="gmAudioTogglePlay('music')" title="Play/Pause Música Tema"
+                  class="w-5 h-5 rounded bg-mystic-600/35 hover:bg-mystic-600/60 text-white flex items-center justify-center text-[10px]">
+                  ${chMusic.playing ? '⏸' : '▶'}
+                </button>
+                <span class="font-display font-semibold text-[11px]">Tema:</span>
+                <span class="max-w-[130px] sm:max-w-[180px] truncate text-[11px] opacity-90">${esc(chMusic.title || 'Sem faixa')}</span>
+              </div>
+
+              <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-void-950/75 border ${chAmb.playing ? 'border-violet-400/60 text-violet-200' : 'border-purple-500/20 text-purple-300'}">
+                <button type="button" onclick="gmAudioTogglePlay('ambient')" title="Play/Pause Ambiência"
+                  class="w-5 h-5 rounded bg-violet-600/40 hover:bg-violet-600/65 text-white flex items-center justify-center text-[10px]">
+                  ${chAmb.playing ? '⏸' : '▶'}
+                </button>
+                <span class="font-display font-semibold text-[11px]">Amb.:</span>
+                <span class="max-w-[120px] sm:max-w-[160px] truncate text-[11px] opacity-90">${esc(chAmb.title || 'Sem faixa')}</span>
+              </div>
+
+              ${anyPlaying ? `
+                <button type="button" onclick="gmAudioPauseAll()"
+                  class="px-2 py-1 rounded-lg bg-void-800 hover:bg-rose-950/70 border border-rose-500/30 text-rose-200 text-[11px] font-semibold">
+                  ⏸ Pausar Tudo
+                </button>
+              ` : ''}
+            </div>
+
+            <!-- Controle exclusivo do fone do Mestre (não afeta jogadores) -->
+            <div class="flex items-center gap-2 bg-void-950/60 px-2.5 py-1 rounded-lg border border-gold-400/20" title="Ajusta apenas o seu fone, sem alterar a mixagem enviada aos jogadores">
+              <span class="text-[11px] text-purple-300 hidden sm:inline">🎧 Meu Fone:</span>
+              <button id="audio-master-mute-btn" type="button" onclick="toggleLocalMasterMute()" class="text-sm leading-none hover:scale-110 transition">
+                ${AUDIO_RT.muted ? '🔇' : '🔊'}
+              </button>
+              <input type="range" min="0" max="100" value="${masterPct}" oninput="setLocalMasterVolume(this.value)"
+                class="audio-slider w-20 sm:w-24" />
+              <span id="audio-master-pct" class="font-mono text-[11px] text-gold-300 w-8 text-right">${masterPct}%</span>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // VISÃO DO JOGADOR
+      const musicLabel = chMusic.playing ? (chMusic.title || 'Trilha da Cena') : 'Silêncio';
+      const ambLabel = chAmb.playing ? (chAmb.title || 'Som Ambiente') : 'Silêncio';
+
+      bar.innerHTML = `
+        <div class="max-w-[1600px] mx-auto px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            ${!AUDIO_RT.unlocked ? `
+              <button type="button" onclick="unlockGuestAudio()"
+                class="px-3 py-1 rounded-lg bg-gradient-to-r from-mystic-600 to-indigo-600 hover:brightness-110 text-white font-display font-bold text-xs tracking-wide shadow glow-purple transition cursor-pointer ${anyPlaying ? 'pulse-danger' : ''}">
+                🔊 Ativar Áudio da Mesa
+              </button>
+            ` : `
+              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-600/25 border border-violet-400/40 text-violet-200 text-[10px] font-bold uppercase tracking-wider">
+                ● Áudio Ativo
+              </span>
+            `}
+
+            <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-void-950/70 border ${chMusic.playing ? 'border-mystic-400/45 text-gold-300' : 'border-purple-500/15 text-purple-400'}">
+              <span>🎵</span>
+              <span class="max-w-[150px] truncate text-[11px] font-medium">${esc(musicLabel)}</span>
+            </div>
+
+            <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-void-950/70 border ${chAmb.playing ? 'border-violet-400/45 text-violet-200' : 'border-purple-500/15 text-purple-400'}">
+              <span>🍃</span>
+              <span class="max-w-[150px] truncate text-[11px] font-medium">${esc(ambLabel)}</span>
+            </div>
+          </div>
+
+          <!-- Controle Pessoal Master do Jogador (multiplica a mixagem do Mestre) -->
+          <div class="flex items-center gap-2 bg-void-950/60 px-2.5 py-1 rounded-lg border border-gold-400/20">
+            <span class="text-[11px] text-purple-300 hidden sm:inline">Volume Geral:</span>
+            <button id="audio-master-mute-btn" type="button" onclick="toggleLocalMasterMute()" title="Mudo" class="text-sm leading-none hover:scale-110 transition">
+              ${AUDIO_RT.muted ? '🔇' : '🔊'}
+            </button>
+            <input type="range" min="0" max="100" value="${masterPct}" oninput="setLocalMasterVolume(this.value)"
+              class="audio-slider w-24 sm:w-28" />
+            <span id="audio-master-pct" class="font-mono text-[11px] text-gold-300 w-8 text-right">${masterPct}%</span>
+          </div>
+        </div>
+      `;
+    }
+
+    // ---- ABA "MESA DE SOM" (EXCLUSIVA DO MESTRE) ----
+    function renderGMSoundTab() {
+      ensureAudioState(APP.state);
+      const audio = APP.state.audio;
+
+      const renderChannelCard = ({ key, title, subtitle, icon, accentBorder, accentText, sliderClass, playBtnClass, placeholderTitle, placeholderPath }) => {
+        const ch = audio.channels[key];
+        const tracks = audio.playlists[key] || [];
+        const volPct = Math.round((Number(ch.volume) || 0) * 100);
+        const statusBadge = ch.playing
+          ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 border border-emerald-400/40 text-emerald-200">▶ Tocando</span>`
+          : (ch.src
+            ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 border border-amber-400/35 text-amber-200">⏸ Pausado</span>`
+            : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-void-950 border border-purple-500/20 text-purple-400">Parado</span>`);
+
+        return `
+          <div class="arcane-panel rounded-2xl p-5 space-y-4 border ${accentBorder}">
+            <!-- Cabeçalho do Canal -->
+            <div class="flex items-start justify-between gap-2 pb-3 border-b border-purple-500/15">
+              <div>
+                <h3 class="font-display text-lg font-bold ${accentText}">${icon} ${title}</h3>
+                <p class="text-xs text-purple-300/80">${subtitle}</p>
+              </div>
+              ${statusBadge}
+            </div>
+
+            <!-- Faixa Ativa + Controles de Transporte -->
+            <div class="arcane-panel-soft rounded-xl p-3.5 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-[10px] uppercase tracking-wider text-purple-400 font-semibold">Faixa Selecionada</div>
+                  <div class="font-display text-sm font-bold text-gold-300 truncate">${esc(ch.title || 'Nenhuma faixa selecionada')}</div>
+                  ${ch.src ? `<div class="font-mono text-[10px] text-purple-400 truncate">${esc(ch.src)}</div>` : ''}
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="gmAudioTogglePlay('${key}')"
+                  class="px-3.5 py-1.5 rounded-xl ${playBtnClass} text-white text-xs font-bold transition cursor-pointer">
+                  ${ch.playing ? '⏸ Pausar' : '▶ Tocar'}
+                </button>
+                <button type="button" onclick="gmAudioStop('${key}')"
+                  class="px-3 py-1.5 rounded-xl bg-void-800 hover:bg-void-700 border border-purple-400/25 text-purple-200 text-xs font-semibold transition">
+                  ⏹ Stop
+                </button>
+                <button type="button" onclick="gmAudioToggleLoop('${key}')"
+                  class="px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                    ch.loop
+                      ? 'bg-gold-500/20 border-gold-400/50 text-gold-300'
+                      : 'bg-void-950/70 border-purple-500/25 text-purple-400'
+                  }">
+                  🔁 Loop: ${ch.loop ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              <!-- Volume de Mixagem da Cena -->
+              <div class="flex items-center gap-3 pt-1">
+                <span class="text-[11px] text-purple-200 font-semibold whitespace-nowrap">Mixagem da Cena:</span>
+                <input type="range" min="0" max="100" value="${volPct}" oninput="gmAudioSetMixVolume('${key}', this.value)"
+                  class="audio-slider ${sliderClass} flex-1" />
+                <span data-mix-label="${key}" class="font-mono text-xs font-bold text-gold-300 w-9 text-right">${volPct}%</span>
+              </div>
+            </div>
+
+            <!-- Cadastrar Nova Faixa MP3 -->
+            <div class="space-y-2 pt-1">
+              <div class="text-xs font-semibold text-gold-300/90">Adicionar Faixa MP3 (Local ou Link Direto)</div>
+              <div class="grid sm:grid-cols-12 gap-2">
+                <input id="snd-add-title-${key}" type="text" placeholder="${placeholderTitle}"
+                  onkeydown="if(event.key==='Enter') gmAudioAddTrack('${key}')"
+                  class="arcane-input sm:col-span-5 rounded-lg px-2.5 py-1.5 text-xs" />
+                <input id="snd-add-src-${key}" type="text" placeholder="${placeholderPath}"
+                  onkeydown="if(event.key==='Enter') gmAudioAddTrack('${key}')"
+                  class="arcane-input sm:col-span-5 rounded-lg px-2.5 py-1.5 font-mono text-xs" />
+                <button type="button" onclick="gmAudioAddTrack('${key}')"
+                  class="sm:col-span-2 px-3 py-1.5 rounded-lg bg-gold-500 hover:bg-gold-400 text-void-950 text-xs font-bold transition">
+                  + Add
+                </button>
+              </div>
+            </div>
+
+            <!-- Lista da Playlist (Apenas no navegador do Mestre) -->
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] text-purple-300/80">
+                <span>Playlist do Canal (${tracks.length})</span>
+                <span class="text-[10px] opacity-75">🔒 Visível só para o Mestre</span>
+              </div>
+              <div class="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                ${tracks.length ? tracks.map(t => {
+                  const isActive = ch.activeTrackId === t.id;
+                  const isPlayingThis = isActive && ch.playing;
+                  return `
+                    <div class="flex items-center gap-2 p-2 rounded-xl border transition ${
+                      isActive
+                        ? 'bg-gold-500/10 border-gold-400/50'
+                        : 'bg-void-950/60 border-purple-500/15 hover:border-purple-400/35'
+                    }">
+                      <button type="button" onclick="gmAudioSelectTrack('${key}', '${t.id}')"
+                        class="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer">
+                        <span class="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 text-xs font-bold ${
+                          isPlayingThis ? 'bg-mystic-600 text-white' : 'bg-void-800 text-gold-300'
+                        }">
+                          ${isPlayingThis ? '⏸' : '▶'}
+                        </span>
+                        <div class="min-w-0 flex-1">
+                          <div class="text-xs font-semibold ${isActive ? 'text-gold-300' : 'text-purple-100'} truncate">${esc(t.title)}</div>
+                          <div class="font-mono text-[10px] text-purple-400 truncate">${esc(t.src)}</div>
+                        </div>
+                      </button>
+                      <button type="button" onclick="gmAudioDeleteTrack('${key}', '${t.id}')" title="Remover faixa"
+                        class="px-2 py-1 rounded-lg hover:bg-rose-950/60 text-rose-300 text-xs">✕</button>
+                    </div>
+                  `;
+                }).join('') : `
+                  <div class="text-center py-6 text-xs text-purple-400/70 italic bg-void-950/45 rounded-xl border border-purple-500/15">
+                    Nenhuma faixa cadastrada. Adicione caminhos como <code class="font-mono">./audio/tema.mp3</code> ou URLs diretas de MP3.
+                  </div>
+                `}
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
+      return `
+        <div class="space-y-5">
+          <!-- Cabeçalho da Mesa de Som -->
+          <div class="arcane-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="font-display text-lg font-bold text-gold-300">🎵 Mesa de Som — 2 Canais Independentes</h2>
+              <p class="text-xs text-purple-300/80">
+                Sincronizado via <code class="font-mono">STATE_SYNC</code> (mesmo canal do Firebase). Suas playlists nunca trafegam pela rede.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-void-950/70 border border-gold-400/25 text-xs text-purple-100 cursor-pointer">
+                <input type="checkbox" ${audio.hideTrackNames ? 'checked' : ''}
+                  onchange="gmAudioToggleHideNames(this.checked)" class="rounded accent-mystic-500" />
+                <span>🔒 Ocultar nomes das faixas para jogadores</span>
+              </label>
+              <button type="button" onclick="gmAudioPauseAll()"
+                class="px-4 py-2 rounded-xl bg-rose-950/70 hover:bg-rose-900/75 border border-rose-500/45 text-rose-100 text-xs font-bold transition cursor-pointer">
+                ⏸ Pausar Tudo
+              </button>
+            </div>
+          </div>
+
+          <!-- 2 Canais Lado a Lado -->
+          <div class="grid lg:grid-cols-2 gap-5">
+            ${renderChannelCard({
+              key: 'music',
+              title: 'Canal 1 — Música Tema',
+              subtitle: 'Trilha principal da cena com transição fade-in / fade-out suave',
+              icon: '🎵',
+              accentBorder: 'border-mystic-400/35',
+              accentText: 'text-gold-300',
+              sliderClass: '',
+              playBtnClass: 'bg-gradient-to-r from-mystic-600 to-indigo-600 hover:brightness-110',
+              placeholderTitle: 'Ex: Duelo no Pátio de Cascalho',
+              placeholderPath: './audio/tema-duelo.mp3'
+            })}
+            ${renderChannelCard({
+              key: 'ambient',
+              title: 'Canal 2 — Ambiência',
+              subtitle: 'Camada independente contínua (chuva, vento, fogueira) sem cortar o tema',
+              icon: '🍃',
+              accentBorder: 'border-violet-400/35',
+              accentText: 'text-violet-300',
+              sliderClass: 'audio-slider-jade',
+              playBtnClass: 'bg-violet-600 hover:bg-violet-500',
+              placeholderTitle: 'Ex: Chuva no Telhado do Santuário',
+              placeholderPath: './audio/chuva-noite.mp3'
+            })}
+          </div>
+        </div>
+      `;
     }
 
     /* =========================================================================
