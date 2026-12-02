@@ -1282,6 +1282,19 @@
       // =======================================================================
       // 6. ESTADO DE SESSÃO, REDE (PeerJS + BroadcastChannel) E UI
       // =======================================================================
+      const PLAYER_ID_STORAGE_KEY = 'litm_hub_player_id_v1';
+      function getOrCreatePlayerId() {
+        try {
+          let id = localStorage.getItem(PLAYER_ID_STORAGE_KEY);
+          if (!id) {
+            id = uid('plr');
+            localStorage.setItem(PLAYER_ID_STORAGE_KEY, id);
+          }
+          return id;
+        } catch (err) {
+          return uid('plr');
+        }
+      }
       const session = {
         role: null, // 'host' | 'guest'
         playerId: uid('plr'),
@@ -1696,7 +1709,8 @@
         statusEl.textContent = `Conectando à sala ${cleanCode}...`;
 
         let connected = false;
-        let lastToastTs = Date.now();
+        let toastInitialized = false;
+        let lastToastTs = null;
 
         // 1. Fallback local entre abas
         if ('BroadcastChannel' in window) {
@@ -1737,8 +1751,13 @@
 
           const onToast = (snap) => {
             const val = snap.val();
-            if (!val || !val.json || (val.ts && val.ts <= lastToastTs)) return;
-            lastToastTs = val.ts || Date.now();
+            if (!toastInitialized) {
+              toastInitialized = true;
+              lastToastTs = val?.ts || null;
+              return;
+            }
+            if (!val || !val.json || (val.ts && val.ts === lastToastTs)) return;
+            lastToastTs = val.ts || null;
             try {
               handleGuestMessage(JSON.parse(val.json));
             } catch (err) {}
@@ -3505,7 +3524,11 @@
             const [cIdxStr, tPart] = key.split(':');
             const card = sheet.cards[Number(cIdxStr)];
             if (!card) return;
-            const text = tPart === 'title' ? card.title : card.tags[Number(tPart)]?.text;
+            const isTitle = tPart === 'title';
+            const tagObj = isTitle ? null : card.tags[Number(tPart)];
+            const isValid = isTitle ? card.titleActive && !card.titleBurned : Boolean(tagObj && tagObj.active && !tagObj.burned);
+            if (!isValid) return;
+            const text = isTitle ? card.title : tagObj.text;
             if (!text) return;
             const isBurn = r.burnedPowerTags.includes(key);
             power += isBurn ? 3 : 1;
@@ -4120,9 +4143,31 @@
       ['music', 'ambience'].forEach((chKey) => {
         const el = audioLocal.engines[chKey];
         el.preload = 'auto';
+
         el.addEventListener('error', () => {
-          if (el.dataset.currentSrc && session.role === 'host') {
-            showToast(`Não foi possível carregar o MP3: ${el.dataset.currentSrc}`, { tone: 'error', duration: 6000 });
+          const failedSrc = el.dataset.currentSrc;
+          if (!failedSrc) return;
+          el.dataset.currentSrc = '';
+          if (session.role === 'host' && session.hostState) {
+            const ch = ensureAudioState(session.hostState).channels[chKey];
+            if (ch) ch.playing = false;
+            scheduleHostSaveAndBroadcast(true);
+            renderAudioBar();
+            if (session.hostTab === 'audio') renderMain();
+            showToast(`Não foi possível carregar o MP3: ${failedSrc}`, { tone: 'error', duration: 6000 });
+          }
+        });
+
+        el.addEventListener('ended', () => {
+          if (el.loop) return;
+          if (session.role === 'host' && session.hostState) {
+            const ch = ensureAudioState(session.hostState).channels[chKey];
+            if (ch && ch.playing) {
+              ch.playing = false;
+              scheduleHostSaveAndBroadcast(true);
+              renderAudioBar();
+              if (session.hostTab === 'audio') renderMain();
+            }
           }
         });
       });
@@ -4283,6 +4328,8 @@
             } catch (err) {}
             el.volume = 0;
           }
+
+          if (el.ended && !srcChanged && !playIdChanged) return;
 
           if (el.paused || srcChanged || playIdChanged) {
             const attemptPlay = () => {
@@ -4683,7 +4730,11 @@
           if (act === 'toggle-play') {
             if (!ch.src) return;
             ch.playing = !ch.playing;
-            if (ch.playing) ch.startedAt = Date.now();
+            if (ch.playing) {
+              ch.startedAt = Date.now();
+              const el = audioLocal.engines[chKey];
+              if (el && el.ended) ch.playId = Date.now();
+            }
             scheduleHostSaveAndBroadcast(true);
             syncAudioEngines(true);
             renderAudioBar();
