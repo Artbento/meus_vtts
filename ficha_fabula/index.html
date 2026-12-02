@@ -175,8 +175,8 @@
 </head>
 <body class="antialiased selection:bg-gold-500/30 selection:text-gold-300">
     <!-- ==================== NATIVE HTML5 2-CHANNEL AUDIO ELEMENTS ==================== -->
-    <audio id="audio-ch-music" preload="auto"></audio>
-    <audio id="audio-ch-ambience" preload="auto"></audio>
+    <audio id="audio-ch-music" preload="auto" onerror="if(this.getAttribute('src')) showToast('Não foi possível carregar o MP3 de Música Tema. Verifique o caminho/link.', 'warn')"></audio>
+    <audio id="audio-ch-ambience" preload="auto" onerror="if(this.getAttribute('src')) showToast('Não foi possível carregar o MP3 de Ambiência. Verifique o caminho/link.', 'warn')"></audio>
 
     <!-- ==================== TOAST STACK ==================== -->
     <div id="toast-container" class="no-print fixed bottom-4 right-4 z-[90] flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
@@ -1810,62 +1810,106 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
     }
 
     function roomRef(path) {
-      return APP.fbDb.ref(`fabula_rooms/${APP.roomCode}/${path}`);
+      return APP.fbDb.ref(`rooms/${APP.roomCode}/${path}`);
     }
 
-    /* ---------- Firebase Realtime Handlers ---------- */
+    function sendStateToFirebaseClient(clientId, sanitized) {
+      if (!APP.fbDb || !clientId) return;
+      const msg = { type: 'STATE_SYNC', payload: sanitized };
+      roomRef(`clients/${clientId}/state`)
+        .set({
+          ts: Date.now(),
+          json: JSON.stringify(msg)
+        })
+        .catch(err => {
+          showToast('Falha ao sincronizar com Firebase: ' + err.message, 'danger');
+        });
+    }
+
+    /* ---------- Firebase Realtime Handlers (Padrão rooms/{sala}/inbox + clients) ---------- */
     function setupFirebaseTransportHandlers(safeRoom) {
-      // Presence heartbeat
-      const myPresRef = roomRef(`presence/${APP.clientId}`);
-      const sendPres = () => myPresRef.set({
+      // Registra o próprio cliente na presença local
+      APP.presence[APP.clientId] = {
         clientId: APP.clientId,
         name: APP.userName,
         role: APP.role,
         lastSeen: Date.now()
-      }).catch(() => {});
-      myPresRef.onDisconnect().remove().catch(() => {});
-      sendPres();
-      APP.presenceTimer = setInterval(sendPres, 12000);
-
-      const presRef = roomRef('presence');
-      const presCb = presRef.on('value', snap => {
-        APP.presence = snap.val() || {};
-        if (APP.role === 'host' && APP.activeTab === 'gm-party') renderGmPartyTab();
-      });
-      APP.listeners.push(() => presRef.off('value', presCb));
+      };
 
       if (APP.role === 'host') {
-        // Host publishes sanitized public state immediately
-        publishPublicState();
-
-        // Host listens to player requests in inbox and VALIDATES every single one
+        // Host escuta pedidos dos jogadores na inbox e apaga após ler
         const inboxRef = roomRef('inbox');
         const inboxCb = inboxRef.on('child_added', snap => {
-          const req = snap.val();
-          if (req) handleHostInboxMessage(req);
-          snap.ref.remove().catch(() => {});
-        });
-        APP.listeners.push(() => inboxRef.off('child_added', inboxCb));
-      } else {
-        // Player listens ONLY to sanitized public state
-        const pubRef = roomRef('public');
-        const pubCb = pubRef.on('value', snap => {
           const val = snap.val();
-          if (!val) return;
-          onPlayerReceivePublicState(val);
-        });
-        APP.listeners.push(() => pubRef.off('value', pubCb));
-
-        // Player listens to targeted GM alerts/toasts
-        const alertRef = roomRef(`alerts/${APP.clientId}`);
-        const alertCb = alertRef.on('value', snap => {
-          const alertObj = snap.val();
-          if (alertObj && alertObj.id !== APP.lastAlertSeenId) {
-            APP.lastAlertSeenId = alertObj.id;
-            showToast(alertObj.message, alertObj.type || 'info', 6000);
+          snap.ref.remove().catch(() => {});
+          if (!val || !val.json) return;
+          try {
+            const req = JSON.parse(val.json);
+            if (req) handleHostInboxMessage(req);
+          } catch (e) {
+            console.warn('Mensagem inválida na inbox:', e);
           }
         });
-        APP.listeners.push(() => alertRef.off('value', alertCb));
+        APP.listeners.push(() => inboxRef.off('child_added', inboxCb));
+
+        // Atualiza status online/offline periodicamente no Painel do Grupo
+        APP.presenceTimer = setInterval(() => {
+          if (APP.presence[APP.clientId]) APP.presence[APP.clientId].lastSeen = Date.now();
+          if (APP.activeTab === 'gm-party') renderGmPartyTab();
+        }, 12000);
+
+        publishPublicState();
+      } else {
+        let lastStateTs = null;
+        let toastInitialized = false;
+        let lastToastTs = null;
+
+        // Jogador escuta APENAS seu próprio nó filtrado (clients/{clientId}/state)
+        const stateRef = roomRef(`clients/${APP.clientId}/state`);
+        const stateCb = stateRef.on('value', snap => {
+          const val = snap.val();
+          if (!val || !val.json || val.ts === lastStateTs) return;
+          lastStateTs = val.ts;
+          try {
+            const msg = JSON.parse(val.json);
+            if (msg && msg.type === 'STATE_SYNC' && msg.payload) {
+              onPlayerReceivePublicState(msg.payload);
+            }
+          } catch (e) {
+            console.warn('Erro ao ler state do Firebase:', e);
+          }
+        });
+        APP.listeners.push(() => stateRef.off('value', stateCb));
+
+        // Jogador escuta alertas/toasts do Mestre (clients/{clientId}/toast)
+        const toastRef = roomRef(`clients/${APP.clientId}/toast`);
+        const toastCb = toastRef.on('value', snap => {
+          const val = snap.val();
+          if (!toastInitialized) {
+            toastInitialized = true;
+            lastToastTs = val ? val.ts : null;
+            return;
+          }
+          if (!val || !val.json || val.ts === lastToastTs) return;
+          lastToastTs = val.ts;
+          try {
+            const msg = JSON.parse(val.json);
+            const alertObj = msg?.payload || msg;
+            if (alertObj && alertObj.id !== APP.lastAlertSeenId) {
+              APP.lastAlertSeenId = alertObj.id;
+              showToast(alertObj.message, alertObj.type || 'info', 6000);
+            }
+          } catch (e) {}
+        });
+        APP.listeners.push(() => toastRef.off('value', toastCb));
+
+        // Envia HELLO imediato para o Mestre registrar o jogador e enviar o estado
+        sendPlayerAction({ type: 'hello' });
+
+        // Heartbeat leve a cada 18s para manter status online e reconectar se o Mestre recarregar
+        APP.presenceTimer = setInterval(() => {
+          sendPlayerAction({ type: 'ping' });
+        }, 18000);
       }
     }
 
@@ -1900,7 +1944,6 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
       if (APP.role === 'host') {
         publishPublicState();
       } else {
-        // Also try reading cached public state in localStorage for instant boot
         const cached = localStorage.getItem('fu_local_public_' + APP.roomCode);
         if (cached) {
           try { onPlayerReceivePublicState(JSON.parse(cached)); } catch (_) {}
@@ -1912,14 +1955,13 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
     /* ---------- Transport Send Primitives ---------- */
     function publishPublicState() {
       if (APP.role !== 'host' || !APP.gmMasterState) return;
-      // Save full master state ONLY locally in Host browser
       APP.gmMasterState.meta.updatedAt = Date.now();
       localStorage.setItem('fu_host_master_' + APP.roomCode, JSON.stringify(APP.gmMasterState));
 
       syncAudioEngineFromCurrentRole();
       renderGlobalAudioBar();
 
-      // Build physically sanitized state (zero hidden threats/notes/clocks/secret rolls)
+      // Estado fisicamente filtrado (sem ameaças ocultas, notas secretas nem playlists)
       const sanitized = buildSanitizedPublicState(APP.gmMasterState);
       APP.publicState = normalizePublicState(sanitized);
 
@@ -1927,9 +1969,15 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
         localStorage.setItem('fu_local_public_' + APP.roomCode, JSON.stringify(sanitized));
         if (APP.bc) APP.bc.postMessage({ kind: 'public_state', payload: sanitized });
       } else if (APP.fbDb) {
-        roomRef('public').set(sanitized).catch(err => {
-          showToast('Falha ao sincronizar com Firebase: ' + err.message, 'danger');
+        // Envia apenas para cada jogador conectado em rooms/{sala}/clients/{clientId}/state
+        const targetIds = new Set();
+        Object.values(APP.presence).forEach(p => {
+          if (p && p.role === 'player' && p.clientId) targetIds.add(p.clientId);
         });
+        APP.gmMasterState.characters.forEach(c => {
+          if (c.ownerClientId) targetIds.add(c.ownerClientId);
+        });
+        targetIds.forEach(cid => sendStateToFirebaseClient(cid, sanitized));
       }
     }
 
@@ -1944,7 +1992,10 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
       if (APP.transportMode === 'local') {
         if (APP.bc) APP.bc.postMessage({ kind: 'inbox', payload });
       } else if (APP.fbDb) {
-        roomRef('inbox').push(JSON.parse(JSON.stringify(payload))).catch(err => {
+        roomRef('inbox').push({
+          ts: Date.now(),
+          json: JSON.stringify(payload)
+        }).catch(err => {
           showToast('Erro de rede: ' + err.message, 'danger');
         });
       }
@@ -1956,17 +2007,47 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
       if (APP.transportMode === 'local') {
         if (APP.bc) APP.bc.postMessage({ kind: 'alert', targetClientId, payload: alertPayload });
       } else if (APP.fbDb) {
-        roomRef(`alerts/${targetClientId}`).set(alertPayload).catch(() => {});
+        roomRef(`clients/${targetClientId}/toast`).set({
+          ts: Date.now(),
+          json: JSON.stringify({ type: 'GM_TOAST', payload: alertPayload })
+        }).catch(() => {});
       }
     }
 
     /* =========================================================================
-       HOST AUTHORITATIVE INBOX VALIDATION
-       ========================================================================= */
+    HOST AUTHORITATIVE INBOX VALIDATION
+    ============================================================================ */
 
     function handleHostInboxMessage(req) {
       if (APP.role !== 'host' || !APP.gmMasterState) return;
       const master = APP.gmMasterState;
+
+      // Mantém presença do jogador atualizada a qualquer mensagem recebida
+      if (req.clientId && req.type !== 'bye') {
+        const wasKnown = !!APP.presence[req.clientId];
+        APP.presence[req.clientId] = {
+          clientId: req.clientId,
+          name: req.playerName || APP.presence[req.clientId]?.name || 'Jogador',
+          role: 'player',
+          lastSeen: Date.now()
+        };
+        if (req.type === 'hello' || (!wasKnown && req.type === 'ping')) {
+          const sanitized = buildSanitizedPublicState(master);
+          sendStateToFirebaseClient(req.clientId, sanitized);
+          if (req.type === 'hello') {
+            showToast(`${escapeHtml(req.playerName || 'Jogador')} entrou na mesa!`, 'success');
+          }
+          if (APP.activeTab === 'gm-party') renderGmPartyTab();
+          return;
+        }
+        if (req.type === 'ping') return;
+      }
+
+      if (req.type === 'bye' && req.clientId) {
+        delete APP.presence[req.clientId];
+        if (APP.activeTab === 'gm-party') renderGmPartyTab();
+        return;
+      }
 
       switch (req.type) {
         case 'claim_sheet': {
@@ -2306,6 +2387,7 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
             label: 'Confirmar Saída',
             className: 'px-4 py-2 rounded-lg bg-crimson-600 hover:bg-crimson-500 text-white text-xs font-bold',
             onClick: () => {
+              if (APP.role === 'player') sendPlayerAction({ type: 'bye' });
               stopAndResetAllAudio();
               cleanupTransport();
               APP.role = null;
@@ -2317,6 +2399,10 @@ const DEFAULT_FIREBASE_DB_URL = 'https://fichadaggerheart-98c3a-default-rtdb.fir
         ]
       });
     }
+
+    window.addEventListener('beforeunload', () => {
+      if (APP.role === 'player') sendPlayerAction({ type: 'bye' });
+    });
 
     /* =========================================================================
        LIVE REFRESH ORCHESTRATION (Focus-Safe!)
