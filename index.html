@@ -67,7 +67,7 @@
     </div>
 
     <!-- Grade de VTTs -->
-    <main id="vtt-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 flex-1 items-start">
+    <main id="vtt-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 flex-1 items-stretch">
       <!-- Renderizado automaticamente pela lista MESAS abaixo -->
     </main>
 
@@ -103,7 +103,7 @@
       
         ,{
         title: 'Invincible RPG',
-        subtitle: 'O Caminho até a Ascenção',
+        subtitle: 'O Caminho até a Ascensão',
         description: 'O que é ser um herói? Talvez seja se tornar INVENCÍVEL.',
         folder: 'ficha_invincible',
         icon: '⚡',
@@ -125,8 +125,8 @@
 
         ,{
           title: 'Etmos',
-          subtitle: 'palavras e seu misticismo',
-          description: 'O valor de um estudante vai muito alem de notas boas.',
+          subtitle: 'Palavras e seu misticismo',
+          description: 'O valor de um estudante vai muito além de notas boas.',
           folder: 'ficha_etmos',
           icon: '🈲',
           badge: 'Ativo',
@@ -153,6 +153,7 @@
         icon: '🏴‍☠️',
         badge: 'Ativo',
         accent: '#14b8a6',
+        accent2: '#dc3545',
         roomParam: 'sala'
         }
     ];
@@ -214,11 +215,14 @@
       grid.innerHTML = list
         .map((mesa, idx) => {
           const accent = mesa.accent || '#b08d57';
+          const bgAccent = mesa.accent2
+            ? `linear-gradient(90deg, ${accent} 0%, ${mesa.accent2} 100%)`
+            : accent
           const href = buildMesaUrl(mesa, '');
           return `
             <article class="vtt-card rounded-2xl overflow-hidden flex flex-col" style="--accent: ${accent}">
               <!-- Faixa de cor no topo -->
-              <div class="h-1.5 w-full" style="background: ${accent}"></div>
+              <div class="h-1.5 w-full" style="background: ${bgAccent}"></div>
 
               <div class="p-5 flex-1 flex flex-col gap-4">
                 <div class="flex items-start justify-between gap-3">
@@ -230,10 +234,10 @@
                       ${mesa.icon || '🎲'}
                     </div>
                     <div class="min-w-0">
-                      <h2 class="font-display text-lg font-bold text-[#f8f0df] leading-tight truncate">
+                      <h2 class="font-display text-lg font-bold text-[#f8f0df] leading-tight">
                         ${escapeHtml(mesa.title)}
                       </h2>
-                      <p class="text-xs font-medium text-[#b8a790] truncate">
+                      <p class="text-xs font-medium text-[#b8a790]">
                         ${escapeHtml(mesa.subtitle)}
                       </p>
                     </div>
@@ -275,7 +279,7 @@
                     href="${href}"
                     data-open-link="${idx}"
                     class="w-full py-2.5 px-4 rounded-xl font-display text-xs font-bold uppercase tracking-widest text-center block text-[#12100e] transition hover:brightness-110 shadow"
-                    style="background: ${accent};"
+                    style="background: ${bgAccent};"
                   >
                     Abrir Mesa →
                   </a>
