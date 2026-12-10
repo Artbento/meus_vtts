@@ -264,6 +264,72 @@
                 size: landscape;
                 margin: 8mm;
             }
+            /* ========================================================================
+              AJUSTE DE LEGIBILIDADE (Compensa o corpo menor da fonte Crimson Pro)
+              ========================================================================= */
+            #app-main .text-xs:not(.font-display),
+            #roller-drawer .text-xs:not(.font-display) {
+              font-size: 0.96rem !important;
+              line-height: 1.38 !important;
+            }
+
+            #app-main .text-sm:not(.font-display),
+            #roller-drawer .text-sm:not(.font-display) {
+              font-size: 1.08rem !important;
+              line-height: 1.42 !important;
+            }
+
+            /* Textos miúdos de rótulos, divisores e barra do Escudo */
+            .ornamental-divider span,
+            #app-main .text-\[10px\]:not(.w-4),
+            #app-main .text-\[11px\]:not(.w-4) {
+              font-size: 0.78rem !important;
+              line-height: 1.3 !important;
+            }
+
+            /* Leitura confortável nas Cartas de Desafio (Narradora) */
+            [data-ch-edit="description"],
+            [data-ch-edit="secretNotes"] {
+              font-size: 1.08rem !important;
+              line-height: 1.45 !important;
+            }
+
+            [data-ch-edit="th-text"],
+            [data-ch-edit="cq-text"] {
+              font-size: 1.14rem !important;
+              line-height: 1.4 !important;
+            }
+
+            [data-ch-edit="lim-name"] {
+              font-size: 0.86rem !important;
+            }
+
+            /* Um pouco mais de respiro nas pílulas de condição/rótulo da Cena do Jogador */
+            #app-main article span.rounded-full,
+            #app-main article span.rounded {
+              padding: 0.22rem 0.65rem;
+            }
+
+            /* Centraliza os botões mini de +, −, — e × nas Cartas de Desafio */
+            [data-action="ch-tc-dec"],
+            [data-action="ch-tc-inc"],
+            [data-action="ch-tc-del"],
+            [data-action="ch-lim-dec"],
+            [data-action="ch-lim-inc"],
+            [data-action="ch-lim-imm"],
+            [data-action="ch-lim-del"],
+            [data-action="ch-th-del"],
+            [data-action="ch-cq-del"] {
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
+              width: 1.3rem !important;
+              height: 1.3rem !important;
+              font-family: system-ui, sans-serif;
+              font-size: 0.85rem !important;
+              line-height: 1 !important;
+              padding: 0 !important;
+            }
 
             @media print {
                 * {
@@ -1054,7 +1120,7 @@
                   description: 'Descreva aqui a aparência, comportamento e intenções deste Desafio.',
                   secretNotes: 'Anotações privadas da Narradora (nunca enviadas aos jogadores).',
                   typing: {
-                    typeTag: 'Tipo Elemental (Opcional)',
+                    typeTag: 'Recompensa / Akuma no Mi',
                     summary: 'Fraquezas / Resistências / Imunidades ficcionais'
                   },
                   limits: [
