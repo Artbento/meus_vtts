@@ -287,8 +287,6 @@
           </div>
         </div>
         <div class="flex items-center gap-2 w-full sm:w-auto">
-          <button onclick="App.openFirebaseModal()" class="flex-1 sm:flex-none px-3 py-1.5 rounded-lg bg-agency-card hover:bg-slate-800 border border-agency-border text-xs font-mono font-semibold text-white transition">
-            ⚙ Configurar Firebase
           </button>
           <button onclick="App.toggleRulesDrawer(true)" class="px-3 py-1.5 rounded-lg bg-agency-card hover:bg-slate-800 border border-agency-border text-xs font-mono text-agency-muted hover:text-white transition">
             📖 Regras
@@ -941,8 +939,8 @@
         const sub = document.getElementById('lobby-fb-sub');
         if (this.fbConfig && this.fbConfig.databaseURL) {
           dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0 shadow shadow-emerald-400/50';
-          st.textContent = 'Firebase Realtime Database configurado';
-          sub.textContent = this.fbConfig.databaseURL;
+          st.textContent = 'Servidor da Agência Conectado';
+          sub.textContent = 'Sincronização em tempo real pronta para uso.';
         } else {
           dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0';
           st.textContent = 'Firebase não configurado (Modo Local disponível)';
@@ -1051,7 +1049,7 @@
       },
 
       openFirebaseModal() {
-        const cur = this.fbConfig ? JSON.stringify(this.fbConfig, null, 2) : '';
+        const cur = '';
         this.openModal(
           'Configurar Firebase Realtime Database',
           `
