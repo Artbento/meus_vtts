@@ -318,25 +318,17 @@
         </p>
       </div>
 
-      <!-- Configuração de Conexão Firebase (Compacta e Sem Servidor) -->
-      <div class="gothic-panel rounded-xl p-4 mb-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div class="flex items-start gap-3">
-          <div id="fb-status-dot" class="mt-1.5 w-3 h-3 rounded-full bg-amber-400 shrink-0 shadow-[0_0_8px_rgba(251,191,36,0.6)]"></div>
-          <div>
-            <h2 class="font-serif text-sm text-gilded-300 tracking-wider uppercase">Conexão em Tempo Real (Firebase Realtime Database)</h2>
-            <p id="fb-status-text" class="text-xs text-parchment-300 mt-0.5">
-              Informe a URL do seu Firebase Realtime Database para sincronizar online, ou use o Modo Local para preparar sua mesa offline.
-            </p>
-          </div>
+      <!-- Status da Mesa & Escudo de Regras -->
+      <div class="gothic-panel rounded-xl px-4 py-3 mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div id="fb-status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></div>
+          <p id="fb-status-text" class="text-xs text-parchment-200">
+            Conectando ao servidor da mesa...
+          </p>
         </div>
-        <div class="flex flex-wrap items-center gap-2 w-full md:w-auto">
-          <button type="button" onclick="openFirebaseConfigModal()" class="btn-ghost px-3.5 py-2 rounded-lg text-xs font-semibold flex-1 md:flex-none">
-            ⚙ Configurar Firebase
-          </button>
-          <button type="button" onclick="openRulesDrawer()" class="btn-ghost px-3.5 py-2 rounded-lg text-xs font-semibold flex-1 md:flex-none">
-            📖 Escudo de Regras
-          </button>
-        </div>
+        <button type="button" onclick="openRulesDrawer()" class="btn-ghost px-3.5 py-1.5 rounded-lg text-xs font-semibold">
+          📖 Escudo de Regras
+        </button>
       </div>
 
       <!-- Dois Modos Separados -->
@@ -1207,8 +1199,8 @@
       if (!cfg || !cfg.databaseURL) {
         SESSION.fbDb = null;
         SESSION.fbConnected = false;
-        if (dot) dot.className = 'mt-1.5 w-3 h-3 rounded-full bg-amber-400 shrink-0 shadow-[0_0_8px_rgba(251,191,36,0.6)]';
-        if (txt) txt.textContent = 'Nenhum Firebase configurado. Clique em "Configurar Firebase" para jogar online ou use "Preparar Offline".';
+        if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0 shadow-[0_0_8px_rgba(251,191,36,0.6)]';
+        if (txt) txt.textContent = 'Servidor offline — use "Preparar Offline" para editar localmente.';
         return false;
       }
 
@@ -1237,15 +1229,15 @@
         SESSION.fbDb = SESSION.fbApp.database();
         SESSION.fbConnected = true;
 
-        if (dot) dot.className = 'mt-1.5 w-3 h-3 rounded-full bg-emerald-400 shrink-0 shadow-[0_0_8px_rgba(52,211,153,0.7)]';
-        if (txt) txt.textContent = `Pronto para sincronização em tempo real: ${cfg.databaseURL}`;
+        if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0 shadow-[0_0_8px_rgba(52,211,153,0.7)]';
+        if (txt) txt.textContent = 'Servidor da mesa online — pronto para jogar em tempo real.';
         return true;
       } catch (err) {
         console.error('Erro ao inicializar Firebase:', err);
         SESSION.fbDb = null;
         SESSION.fbConnected = false;
-        if (dot) dot.className = 'mt-1.5 w-3 h-3 rounded-full bg-crimson-500 shrink-0';
-        if (txt) txt.textContent = `Erro na configuração do Firebase: ${err.message}`;
+        if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-crimson-500 shrink-0';
+        if (txt) txt.textContent = `Erro ao conectar à mesa: ${err.message}`;
         return false;
       }
     }
@@ -1458,9 +1450,6 @@
       const url = new URL(window.location.href);
       url.searchParams.set('sala', roomCode);
       const cfg = getSavedFirebaseConfig();
-      if (cfg && cfg.databaseURL) {
-        url.searchParams.set('fb', btoa(cfg.databaseURL));
-      }
       return url.toString();
     }
 
