@@ -1000,7 +1000,7 @@
     // =========================================================================
     // 4. TOASTS EM TEMPO REAL & MODAIS CUSTOMIZADOS
     // =========================================================================
-    
+
     function showToast(message, tone = 'gold', title = '', duration = 4000) {
       const container = document.getElementById('toast-container');
       if (!container) return;
@@ -1182,16 +1182,21 @@
       }
     }
 
+    const DEFAULT_FIREBASE_CONFIG = {
+      databaseURL: 'https://fichadaggerheart-98c3a-default-rtdb.firebaseio.com',
+      apiKey: 'no-auth-rtdb',
+      projectId: 'fichadaggerheart-98c3a'
+    };
+
     function getSavedFirebaseConfig() {
       try {
         const raw = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG);
-        if (!raw) return null;
-        const cfg = JSON.parse(raw);
-        if (cfg && cfg.databaseURL) return cfg;
-      } catch (e) {
-        return null;
-      }
-      return null;
+        if (raw) {
+          const cfg = JSON.parse(raw);
+          if (cfg && cfg.databaseURL) return cfg;
+        }
+      } catch (e) {}
+      return DEFAULT_FIREBASE_CONFIG;
     }
 
     function initFirebaseFromSavedConfig() {
